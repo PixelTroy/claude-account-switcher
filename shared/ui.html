@@ -1,0 +1,1394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>宿主机 Claude 账号管家</title>
+<style>
+  :root {
+    --bg: #f5f5f7;
+    --card: #ffffff;
+    --card-border: rgba(0,0,0,0.08);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #d97757;
+    --accent-hover: #c56546;
+    --green: #16a34a;
+    --green-bg: #dcfce7;
+    --red: #dc2626;
+    --red-bg: #fee2e2;
+    --amber: #d97706;
+    --amber-bg: #fef3c7;
+    --blue: #2563eb;
+    --blue-bg: #dbeafe;
+    --bar-bg: #e5e7eb;
+    --shadow: 0 2px 10px rgba(0,0,0,0.05);
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161618;
+      --card: #212124;
+      --card-border: rgba(255,255,255,0.09);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --green: #4ade80;
+      --green-bg: rgba(22,163,74,0.18);
+      --red: #f87171;
+      --red-bg: rgba(220,38,38,0.20);
+      --amber: #fbbf24;
+      --amber-bg: rgba(217,119,6,0.20);
+      --blue: #60a5fa;
+      --blue-bg: rgba(37,99,235,0.20);
+      --bar-bg: #323238;
+      --shadow: 0 4px 16px rgba(0,0,0,0.35);
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13.5px;
+    line-height: 1.5;
+    padding: 18px 20px 24px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .title-box { display: flex; align-items: center; gap: 10px; }
+  .logo {
+    width: 34px; height: 34px; border-radius: 9px;
+    background: linear-gradient(135deg, #2563eb, #1e40af);
+    color: #fff; font-weight: 700; font-size: 17px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px rgba(37,99,235,0.35);
+  }
+  h1 { font-size: 17px; font-weight: 700; letter-spacing: -0.2px; }
+  .subtitle { font-size: 12px; color: var(--muted); }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+  button {
+    font-family: inherit; font-size: 12.5px; font-weight: 600;
+    border-radius: 9px; border: 1px solid var(--card-border);
+    padding: 7px 12px; cursor: pointer; background: var(--card); color: var(--text);
+    transition: all 0.14s ease;
+  }
+  button:hover:not(:disabled) { filter: brightness(0.96); transform: translateY(-0.5px); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); filter: none; }
+  .btn-danger { background: var(--red-bg); color: var(--red); border-color: transparent; }
+  .btn-success { background: var(--green-bg); color: var(--green); border-color: transparent; }
+  .btn-subtle { background: transparent; color: var(--muted); border-color: var(--card-border); padding: 5px 9px; font-size: 12px; font-weight: 500; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+    padding: 15px 16px;
+    box-shadow: var(--shadow);
+  }
+
+  .gate-banner {
+    display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap;
+    border-left: 4px solid var(--green);
+  }
+  .gate-banner.blocked { border-left-color: var(--red); background: linear-gradient(90deg, var(--red-bg), var(--card) 42%); }
+  .gate-banner.warn { border-left-color: var(--amber); background: linear-gradient(90deg, var(--amber-bg), var(--card) 42%); }
+  .gate-main { display: flex; flex-direction: column; gap: 4px; }
+  .gate-headline { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; flex-wrap: wrap; }
+  .gate-meta { font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; user-select: text; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0;
+    padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  }
+  .pill-green { background: var(--green-bg); color: var(--green); }
+  .pill-red { background: var(--red-bg); color: var(--red); }
+  .pill-amber { background: var(--amber-bg); color: var(--amber); }
+  .pill-blue { background: var(--blue-bg); color: var(--blue); }
+  .pill-gray { background: var(--bar-bg); color: var(--muted); }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 720px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .slot-card { display: flex; flex-direction: column; gap: 12px; position: relative; }
+  .slot-card.active { border: 1.5px solid var(--accent); }
+  .slot-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .slot-name { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .slot-ip-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--bg); border-radius: 9px; padding: 8px 10px; font-size: 12px;
+  }
+
+  .quota-block { display: flex; flex-direction: column; gap: 10px; }
+  .q-item { display: flex; flex-direction: column; gap: 5px; }
+  .q-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; }
+  .q-label { font-weight: 600; }
+  .q-pct { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; border-radius: 999px; background: var(--bar-bg); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.3s ease; }
+  .bar-fill.ok { background: var(--green); }
+  .bar-fill.warn { background: var(--amber); }
+  .bar-fill.full { background: var(--red); }
+  .q-foot { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .countdown { font-weight: 600; color: var(--text); }
+  .countdown.ready { color: var(--green); }
+
+  .slot-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--card-border); }
+  .slot-actions .grow { flex: 1; }
+
+  .info-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 820px) { .info-row-3 { grid-template-columns: 1fr; } }
+  .info-title { font-size: 13px; font-weight: 700; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .info-desc { font-size: 12px; color: var(--muted); }
+  .toggle-line { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; cursor: pointer; }
+  .toggle-line input { cursor: pointer; accent-color: var(--accent); }
+
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+  .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .field input, .field select {
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--card-border);
+    background: var(--bg); color: var(--text); font-family: inherit; font-size: 13px;
+  }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+    display: none; align-items: center; justify-content: center; padding: 16px; z-index: 99;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 520px; background: var(--card);
+    border: 1px solid var(--card-border); border-radius: 16px; padding: 18px 20px;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.35);
+    max-height: 88vh; overflow-y: auto;
+  }
+  .modal h2 { font-size: 15.5px; margin-bottom: 10px; }
+  .step-list { list-style: none; display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+  .step-item {
+    display: flex; gap: 8px; align-items: flex-start;
+    padding: 8px 10px; border-radius: 9px; background: var(--bg); font-size: 12.5px;
+  }
+  .step-item.fail { background: var(--red-bg); }
+  .toast {
+    position: fixed; bottom: 16px; right: 16px;
+    background: var(--text); color: var(--bg);
+    padding: 9px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 600;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.25); opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 120;
+  }
+  .toast.show { opacity: 1; }
+  .hidden { display: none !important; }
+
+  /* Ultra-Slim Popover & Pinned Floating Window Mode */
+  body.compact { padding: 10px 10px 12px; font-size: 12px; }
+  body.compact .wrap { gap: 8px; max-width: 100%; }
+  body.compact .full-only { display: none !important; }
+  body:not(.compact) .compact-only { display: none !important; }
+
+  .c-topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    background: var(--card); border: 1px solid var(--card-border); border-radius: 10px;
+    padding: 7px 9px; box-shadow: var(--shadow);
+  }
+  .c-topbar.blocked { border-color: var(--red); background: var(--red-bg); }
+  .c-topbar.warn { border-color: var(--amber); background: var(--amber-bg); }
+  .c-ip-status { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 12px; min-width: 0; overflow: hidden; }
+  .c-ip-status .mono { font-size: 11.5px; white-space: nowrap; }
+  .c-icon-btns { display: flex; gap: 4px; flex-shrink: 0; }
+  .c-icon-btn {
+    padding: 4px 7px; font-size: 11.5px; border-radius: 7px;
+    background: var(--bg); border: 1px solid var(--card-border); color: var(--text);
+  }
+  .c-icon-btn.danger { background: var(--red-bg); color: var(--red); border-color: transparent; }
+  .c-icon-btn.success { background: var(--green-bg); color: var(--green); border-color: transparent; }
+
+  .c-slot {
+    background: var(--card); border: 1px solid var(--card-border); border-radius: 11px;
+    padding: 9px 11px; display: flex; flex-direction: column; gap: 7px; box-shadow: var(--shadow);
+  }
+  .c-slot.active { border-left: 3.5px solid var(--accent); }
+  .c-slot-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .c-slot-title { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .c-slot-ip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); }
+  .c-q-row { display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 7px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .c-q-lbl { font-weight: 700; color: var(--muted); }
+  .c-q-bar { height: 6px; border-radius: 999px; background: var(--bar-bg); overflow: hidden; }
+  .c-q-val { white-space: nowrap; text-align: right; color: var(--muted); }
+  .c-q-val strong { color: var(--text); }
+  .c-q-val .ready { color: var(--green); font-weight: 600; }
+  .c-switch-btn { width: 100%; padding: 7px 10px; font-size: 12.5px; border-radius: 8px; }
+  .c-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11px; color: var(--muted); padding: 2px 3px 0;
+  }
+  .c-link { background: none; border: none; padding: 2px 4px; font-size: 11px; color: var(--muted); font-weight: 500; cursor: pointer; }
+  .c-link:hover { color: var(--text); filter: none; transform: none; text-decoration: underline; }
+  .c-link.warn { color: var(--amber); font-weight: 600; }
+
+  body.compact .form-grid { grid-template-columns: 1fr; gap: 8px; }
+  body.compact .card { padding: 11px 12px; border-radius: 11px; }
+  body.compact .modal { padding: 13px; max-height: 92vh; }
+
+  .preview-quota-box {
+    background: var(--bg); border: 1px solid var(--card-border); border-radius: 10px;
+    padding: 9px 11px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Ultra-Slim Compact Top Bar (Popover / Float mode only) -->
+  <div id="compactTopbar" class="c-topbar compact-only">
+    <div class="c-ip-status" id="cStatusLine">
+      <span id="cDot">⏳</span>
+      <span id="cIpVal" class="mono">检测中...</span>
+    </div>
+    <div class="c-icon-btns">
+      <button class="c-icon-btn" onclick="triggerRefreshQuota()" title="刷新本地额度与 7896 出口 IP">↻</button>
+      <button id="cGateBtn" class="c-icon-btn danger" onclick="toggleCompactGate()" title="熔断拦截 / 放行宿主机 Anthropic">🔒</button>
+      <button id="cPinBtn" class="c-icon-btn" onclick="toggleCompactPin()" title="置顶浮窗 / 收回顶栏">📌</button>
+      <button class="c-icon-btn" onclick="nativeAction('openMainWindow')" title="展开完整管理大窗">⤢</button>
+    </div>
+  </div>
+  <div id="cAlertLine" class="compact-only hidden" style="font-size:11.5px;color:var(--red);padding:0 4px;"></div>
+
+  <!-- Full Header (Main Window only) -->
+  <div class="header full-only">
+    <div class="title-box">
+      <div class="logo">C</div>
+      <div>
+        <h1>宿主机 Claude 账号管家</h1>
+        <div class="subtitle">免清理秒切 · 0 远端探测 · 7896 真实出口核验 · 宿主机 Claude 门禁 + LuLu 双保险（零干扰 VM）</div>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button id="btnAddSlot" class="hidden" onclick="openAddSlotModal()">+ 添槽位</button>
+      <button id="btnProbe" onclick="triggerProbe()" title="经 127.0.0.1:7896 重测 Claude-Chrome 保护出口真实 IP">测 IP</button>
+      <button id="btnReload" onclick="triggerRefreshQuota()" title="读取 Claude 画面及本地 IndexedDB 最新额度">刷新</button>
+      <button id="btnNativePin" class="btn-subtle hidden" onclick="nativeAction('pinFloat')">📌 浮窗</button>
+      <button id="btnNativeUnpin" class="btn-subtle hidden" onclick="nativeAction('unpinToPopover')">回顶栏</button>
+      <button id="btnNativeExpand" class="btn-subtle hidden" onclick="nativeAction('openMainWindow')">⤢ 大窗</button>
+    </div>
+  </div>
+
+  <!-- Full Gate Banner (Main Window only) -->
+  <div id="gateBanner" class="card gate-banner full-only">
+    <div class="gate-main">
+      <div class="gate-headline">
+        <span id="gatePill" class="pill pill-gray">检测中...</span>
+        <span id="gateTitle">正在连接宿主机 Clash Party 门禁...</span>
+      </div>
+      <div class="gate-meta">
+        <span>7896 实测出口：<strong id="liveIpText" class="mono">-</strong></span>
+        <span>IPv6：<strong id="ipv6Text">-</strong></span>
+        <span>宿主机链路：<strong id="clashChainText">-</strong></span>
+        <span>VM 现状（只读）：<strong id="vmReadonlyText">-</strong></span>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button id="btnLockGate" class="btn-danger" onclick="lockGate()">立即熔断拦截</button>
+      <button id="btnUnlockGate" class="btn-success hidden" onclick="unlockGate(true)">自动切回并放行</button>
+      <button id="btnVerifyUnlock" class="hidden" onclick="unlockGate(false)">仅复核放行</button>
+    </div>
+  </div>
+
+  <!-- First-time Setup Wizard -->
+  <div id="setupView" class="card hidden">
+    <h2 style="font-size:15px;margin-bottom:4px;">🆕 首次使用：初始化宿主机 2 槽位配置仓</h2>
+    <p class="info-desc" style="margin-bottom:10px;">
+      当前宿主机已登录账号将无损归入【槽位 1】（不退出登录），自动备份并裁剪历史多账号 UUID 残留（含 `config.json` / `plan-usage-history.json` / `claude_desktop_config.json`），同时完整保留全部本地记忆。请为两个槽位绑定固定出口 IP（允许同用同一固定 IP）：
+    </p>
+    <div id="setupDetected" class="pill pill-blue" style="margin-bottom:8px;">正在检测当前账号与 7896 出口 IP...</div>
+    <div id="setupResidue" class="pill pill-amber hidden" style="margin-bottom:8px;margin-left:6px;"></div>
+    <div id="setupLiveQuota" class="preview-quota-box hidden"></div>
+    <div class="form-grid">
+      <div class="card" style="box-shadow:none;">
+        <div class="info-title">槽位 1（承接当前宿主机已登录号）</div>
+        <div class="field">
+          <label>名称</label>
+          <input id="initName1" value="宿主机号1" oninput="initName1Touched=true">
+        </div>
+        <div class="field">
+          <label>绑定固定出口节点</label>
+          <select id="initPreset1" onchange="initPreset1Touched=true;onPresetChange('initPreset1','initCustomIp1')"></select>
+        </div>
+        <div id="initCustomIp1Wrap" class="field hidden">
+          <label>自定义固定 IPv4</label>
+          <input id="initCustomIp1" placeholder="例如 1.2.3.4">
+        </div>
+      </div>
+      <div class="card" style="box-shadow:none;">
+        <div class="info-title">槽位 2（首次切入自动建纯净新环境）</div>
+        <div class="field">
+          <label>名称</label>
+          <input id="initName2" value="宿主机号2">
+        </div>
+        <div class="field">
+          <label>绑定固定出口节点（可与槽位 1 相同或不同）</label>
+          <select id="initPreset2" onchange="initPreset2Touched=true;onPresetChange('initPreset2','initCustomIp2')"></select>
+        </div>
+        <div id="initCustomIp2Wrap" class="field hidden">
+          <label>自定义固定 IPv4</label>
+          <input id="initCustomIp2" placeholder="例如 5.6.7.8">
+        </div>
+      </div>
+    </div>
+    <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+      <button class="btn-primary" onclick="submitInit()">完成初始化并启用宿主机门禁</button>
+    </div>
+  </div>
+
+  <!-- Compact Main View (Popover / Float only) -->
+  <div id="compactMainView" class="compact-only hidden" style="display:flex;flex-direction:column;gap:8px;">
+    <div id="compactSlots" style="display:flex;flex-direction:column;gap:8px;"></div>
+    <div id="compactFoot" class="c-foot"></div>
+  </div>
+
+  <!-- Full Main Dashboard (Window only) -->
+  <div id="mainView" class="hidden full-only" style="display:flex;flex-direction:column;gap:14px;">
+    <div class="grid-2" id="slotsGrid"></div>
+
+    <div class="info-row-3">
+      <div class="card">
+        <div class="info-title">
+          <span>🧠 共享记忆与历史会话</span>
+          <span id="memPill" class="pill pill-green">共用一份</span>
+        </div>
+        <div id="memDetail" class="info-desc">加载中...</div>
+        <div class="info-desc" style="margin-top:6px;">
+          各槽位共用 `~/.claude/projects/` 记忆，`claude_desktop_config.json` 严格按槽位隔离（仅同步 MCP）。默认切号**不导入**其他槽位的会话，各号保持独立会话列表。
+        </div>
+        <label class="toggle-line">
+          <input type="checkbox" id="chkSyncSessionsOnSwitch" onchange="toggleSyncSessionsOnSwitch(this.checked)">
+          <span>切号时自动同步另一槽位的活跃本地会话（默认关闭，仅回看参考）</span>
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="info-title">
+          <span>🛡️ Chrome 多 Profile 防漏</span>
+          <span id="chromeExtPill" class="pill pill-gray">检测中</span>
+        </div>
+        <div id="chromeDetail" class="info-desc">切换时自动关闭 Chrome 所有窗口中的 `claude.ai`/`anthropic.com` 标签页（保留其他网页）；门禁拦截态下同步阻断插件与网页后台请求。</div>
+        <div id="chromeProfilesLine" class="info-desc" style="margin-top:5px;"></div>
+        <div id="chromeFdaBtnWrap" class="hidden" style="margin-top:6px;">
+          <button onclick="openFullDiskAccessSettings()">🔓 打开「完全磁盘访问权限」设置</button>
+        </div>
+        <label class="toggle-line">
+          <input type="checkbox" id="chkSyncChromeExt" onchange="toggleSyncChromeExt(this.checked)">
+          <span>切号时同时按槽位隔离 Chrome Claude 插件与 Claude Cookie（会优雅重启 Chrome，保留其他网站）</span>
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="info-title">
+          <span>🧱 LuLu 防直连 &amp; 宿主机门禁</span>
+          <span id="fwPill" class="pill pill-gray">检测中</span>
+        </div>
+        <div id="fwDetail" class="info-desc">加载中...</div>
+        <div id="fwExtra" class="info-desc" style="margin-top:6px;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="modalBackdrop" class="modal-backdrop">
+  <div class="modal" id="modalBox"></div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+const APP_TOKEN = "__APP_TOKEN__";
+const UI_MODE = new URLSearchParams(location.search).get("mode") || "window";
+const IS_COMPACT = (UI_MODE === "popover" || UI_MODE === "float");
+let STATE = null;
+let countdownTimer = null;
+
+if (IS_COMPACT) {
+  document.body.classList.add("compact");
+}
+if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp) {
+  if (UI_MODE === "popover") {
+    document.getElementById("btnNativePin").classList.remove("hidden");
+    document.getElementById("btnNativeExpand").classList.remove("hidden");
+  } else if (UI_MODE === "float") {
+    document.getElementById("btnNativeUnpin").classList.remove("hidden");
+    document.getElementById("btnNativeExpand").classList.remove("hidden");
+  } else {
+    document.getElementById("btnNativePin").classList.remove("hidden");
+  }
+}
+
+function nativeAction(action, extra = null) {
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp) {
+      const payload = extra ? Object.assign({ action }, extra) : { action };
+      window.webkit.messageHandlers.nativeApp.postMessage(payload);
+    }
+  } catch (e) {}
+}
+
+function syncCompactHeight(minHeight = 0) {
+  if (UI_MODE !== "popover") return;
+  requestAnimationFrame(() => {
+    const wrap = document.querySelector(".wrap");
+    const natural = wrap ? Math.ceil(wrap.getBoundingClientRect().height + 24) : 316;
+    const target = Math.min(490, Math.max(260, Math.max(natural, minHeight)));
+    nativeAction("resizePopover", { height: target });
+  });
+}
+
+let initName1Touched = false;
+let initPreset1Touched = false;
+let initPreset2Touched = false;
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 3000);
+}
+
+async function api(path, method = "GET", body = null) {
+  const opts = { method, headers: { "X-App-Token": APP_TOKEN } };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  const data = await resp.json();
+  if (!resp.ok && !data.needsConfirm && !data.blocked) {
+    throw new Error(data.error || ("HTTP " + resp.status));
+  }
+  return data;
+}
+
+function fmtTime(ts) {
+  if (!ts) return "待采集";
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  const wk = ["周日","周一","周二","周三","周四","周五","周六"][d.getDay()];
+  return `${wk} ${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fmtShortClock(ts) {
+  if (!ts) return "待采集";
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function fmtCountdown(ts, nowSec, pct = null) {
+  if (!ts) {
+    if (pct === 0) return { text: "满血就绪（发首条消息开始计时）", ready: true };
+    return { text: "待首次采样/校准", ready: false };
+  }
+  const diff = ts - nowSec;
+  if (diff <= 0) return { text: "已刷新 · 满血就绪", ready: true };
+  const days = Math.floor(diff / 86400);
+  const hrs = Math.floor((diff % 86400) / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  const secs = Math.floor(diff % 60);
+  const pad = n => String(n).padStart(2, "0");
+  if (days > 0) return { text: `${days}天 ${hrs}小时 ${mins}分 后刷新`, ready: false };
+  return { text: `${pad(hrs)}:${pad(mins)}:${pad(secs)} 后刷新`, ready: false };
+}
+
+function sourceLabel(src, histStale = false, sampleAt = 0) {
+  if (src === "claude_ui") return "Claude 画面同步";
+  if (src === "indexeddb") return "IndexedDB 精准";
+  if (src === "usage_history") {
+    if (histStale && sampleAt) return `旧历史采样 (${fmtShortClock(sampleAt).slice(0,5)})`;
+    return "Claude 历史采样";
+  }
+  if (src === "manual") return "校准/粘贴录入";
+  if (src === "snapshot") return "封存快照";
+  return "待同步";
+}
+
+function sourcePillClass(src, histStale = false) {
+  if (src === "claude_ui" || src === "indexeddb") return "pill-green";
+  if (src === "manual") return "pill-blue";
+  if (src === "usage_history" && histStale) return "pill-amber";
+  return "pill-gray";
+}
+
+function triggerRefreshQuota() {
+  nativeAction("scanNow");
+  loadState(true);
+  toast("已刷新本地额度与 7896 真实 IP（0 远端 Anthropic 请求）");
+}
+
+function toggleCompactPin() {
+  nativeAction(UI_MODE === "float" ? "unpinToPopover" : "pinFloat");
+}
+
+function toggleCompactGate() {
+  const hg = (STATE && STATE.hostGuard) || {};
+  if (hg.gateState === "BLOCKED" || (STATE && STATE.initialized && !STATE.ipMatchesActiveSlot)) {
+    unlockGate(true);
+  } else {
+    lockGate();
+  }
+}
+
+function requestAxWithTip() {
+  nativeAction("requestAccessibility");
+  toast("请在「辅助功能」勾选 宿主机 Claude 账号管家（如已勾选请先减号移除再重加）");
+}
+
+function fmtCompactReset(ts, is7d, nowSec, pct) {
+  if (!ts) return pct === 0 ? `<span class="ready">满血</span>` : "—";
+  const diff = ts - nowSec;
+  if (diff <= 0) return `<span class="ready">已刷新</span>`;
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  if (is7d) {
+    const wk = ["周日","周一","周二","周三","周四","周五","周六"][d.getDay()];
+    return `${wk} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  const hrs = Math.floor(diff / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  const left = hrs > 0 ? `${hrs}h${mins}m` : `${mins}m`;
+  return `${pad(d.getHours())}:${pad(d.getMinutes())} (${left})`;
+}
+
+function getSlotOrder(st) {
+  const ids = (st && st.slotOrder && st.slotOrder.length) ? st.slotOrder : Object.keys((st && st.slots) || {});
+  if (!st || !st.activeSlot) return ids;
+  return [st.activeSlot, ...ids.filter(id => id !== st.activeSlot)];
+}
+
+function renderCompactView(st) {
+  const topbar = document.getElementById("compactTopbar");
+  const dot = document.getElementById("cDot");
+  const ipVal = document.getElementById("cIpVal");
+  const gBtn = document.getElementById("cGateBtn");
+  const pBtn = document.getElementById("cPinBtn");
+  const alertEl = document.getElementById("cAlertLine");
+
+  const hg = st.hostGuard || {};
+  const ep = st.egressProbe || {};
+  const fw = st.firewall || {};
+  const ip = ep.ip || hg.liveIP || "不可达";
+  pBtn.textContent = UI_MODE === "float" ? "顶栏" : "📌";
+  topbar.classList.remove("blocked", "warn");
+  alertEl.classList.add("hidden");
+
+  if (!hg.clashRunning || !hg.hasGate) {
+    topbar.classList.add("warn");
+    dot.textContent = "⚠️";
+    ipVal.textContent = `${ip} · 门禁未就绪`;
+    gBtn.classList.add("hidden");
+    alertEl.textContent = hg.blockReason || "Clash Party 未运行或未配置宿主机 Claude 门禁";
+    alertEl.classList.remove("hidden");
+  } else if (hg.gateState === "BLOCKED") {
+    topbar.classList.add("blocked");
+    dot.textContent = "🔴";
+    ipVal.textContent = `已拦截 · ${ip}`;
+    gBtn.classList.remove("hidden", "danger");
+    gBtn.classList.add("success");
+    gBtn.textContent = "🔓";
+    gBtn.title = "自动切回正确节点并放行";
+    alertEl.textContent = hg.blockReason || "已阻断宿主机 Anthropic 请求";
+    alertEl.classList.remove("hidden");
+  } else if (st.initialized && !st.ipMatchesActiveSlot) {
+    topbar.classList.add("blocked");
+    dot.textContent = "⛔";
+    ipVal.textContent = `IP偏移 · ${ip}`;
+    gBtn.classList.remove("hidden", "danger");
+    gBtn.classList.add("success");
+    gBtn.textContent = "切回";
+    alertEl.textContent = "7896 实测出口与活跃槽位不匹配，点右上角切回";
+    alertEl.classList.remove("hidden");
+  } else {
+    dot.textContent = "🟢";
+    ipVal.textContent = `${ip}`;
+    gBtn.classList.remove("hidden", "success");
+    gBtn.classList.add("danger");
+    gBtn.textContent = "🔒";
+    gBtn.title = "立即熔断拦截宿主机 Anthropic";
+    if (fw.ok === false) {
+      alertEl.textContent = fw.summary || "⚠️ 请检查 LuLu 防火墙状态";
+      alertEl.classList.remove("hidden");
+    }
+  }
+
+  const cMain = document.getElementById("compactMainView");
+  if (!st.initialized) {
+    cMain.classList.add("hidden");
+    syncCompactHeight(460);
+    return;
+  }
+  cMain.classList.remove("hidden");
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const box = document.getElementById("compactSlots");
+  box.innerHTML = "";
+
+  for (const sid of getSlotOrder(st)) {
+    const s = st.slots[sid];
+    const q = s.quota || {};
+    const fhPct = q.fhPct;
+    const sdPct = q.sdPct;
+    const div = document.createElement("div");
+    div.className = "c-slot" + (s.active ? " active" : "");
+
+    const tag = s.active
+      ? (st.claudeRunning ? `<span class="pill pill-green" style="font-size:10.5px;padding:1px 6px;">运行中</span>` : `<span class="pill pill-gray" style="font-size:10.5px;padding:1px 6px;">已退出</span>`)
+      : (s.initialized ? "" : `<span class="pill pill-amber" style="font-size:10.5px;padding:1px 6px;">待首登</span>`);
+
+    const actionBtn = s.active
+      ? (!st.claudeRunning ? `<button class="btn-primary c-switch-btn" onclick="safeLaunchClaude()">安全打开宿主机 Claude</button>` : "")
+      : `<button class="btn-primary c-switch-btn" onclick="startSwitch('${sid}')">⚡ 一键切换到【${escapeHtml(s.name)}】</button>`;
+
+    div.innerHTML = `
+      <div class="c-slot-head">
+        <div class="c-slot-title">${escapeHtml(s.name)} ${tag}</div>
+        <div style="display:flex;align-items:center;gap:4px;">
+          <span class="c-slot-ip">${escapeHtml(s.boundIP || "")}</span>
+          <button class="c-link" onclick="openCalibrateModal('${sid}')" title="校准/粘贴额度">校准</button>
+        </div>
+      </div>
+      <div class="c-q-row">
+        <span class="c-q-lbl">5h</span>
+        <div class="c-q-bar"><div class="bar-fill ${barClass(fhPct)}" style="width:${fhPct || 0}%"></div></div>
+        <span class="c-q-val"><strong>${fhPct !== null && fhPct !== undefined ? fhPct + "%" : "—"}</strong> · <span data-c-ts="${q.fhResetsAt || ""}" data-c-7d="0" data-c-pct="${fhPct ?? ""}">${fmtCompactReset(q.fhResetsAt, false, nowSec, fhPct)}</span></span>
+      </div>
+      <div class="c-q-row">
+        <span class="c-q-lbl">7d</span>
+        <div class="c-q-bar"><div class="bar-fill ${barClass(sdPct)}" style="width:${sdPct || 0}%"></div></div>
+        <span class="c-q-val"><strong>${sdPct !== null && sdPct !== undefined ? sdPct + "%" : "—"}</strong> · <span data-c-ts="${q.sdResetsAt || ""}" data-c-7d="1" data-c-pct="${sdPct ?? ""}">${fmtCompactReset(q.sdResetsAt, true, nowSec, sdPct)}</span></span>
+      </div>
+      ${actionBtn}
+    `;
+    box.appendChild(div);
+  }
+
+  const ax = st.axStatus || {};
+  const foot = document.getElementById("compactFoot");
+  let axLink = `<span title="右键点顶部 Claude ✳️ 图标即自动同步最新 5h/7d 额度与重置时间（0 远端请求）">✓ 已授权 · 右键 Claude ✳️ 同步</span>`;
+  if (ax.trusted === false) {
+    axLink = `<button class="c-link warn" onclick="requestAxWithTip()">🔓 授权画面自动同步</button>`;
+  } else if (ax.lastHitAt) {
+    axLink = `<span style="color:var(--green);" title="最近同步于 ${fmtShortClock(ax.lastHitAt)}（${escapeHtml(ax.debug || "local")} · 0 远端请求）">✓ 已同步 ${fmtShortClock(ax.lastHitAt).slice(0,5)}</span>`;
+  }
+  foot.innerHTML = `
+    ${axLink}
+    <div>
+      <button class="c-link" onclick="syncSessions()">同步会话</button>
+      <button class="c-link" onclick="nativeAction('openMainWindow')">管理大窗</button>
+    </div>
+  `;
+  syncCompactHeight();
+}
+
+function axHintHtml(st, slotId) {
+  const ax = st.axStatus || {};
+  const isNative = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp);
+  if (isNative && ax.trusted === false) {
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 9px;border-radius:8px;background:var(--amber-bg);font-size:11.5px;">
+        <span>💡 授权「辅助功能」后，<strong>右键</strong>点顶部菜单栏 Claude ✳️ 图标即自动同步（更新版如已勾选需先减号移除重加）</span>
+        <div class="btn-row">
+          <button class="btn-primary" style="padding:3px 8px;font-size:11.5px;" onclick="requestAxWithTip()">🔓 授权自动读取</button>
+          <button class="btn-subtle" onclick="openCalibrateModal('${slotId}')">粘贴/校准</button>
+        </div>
+      </div>
+    `;
+  }
+  if (isNative && ax.trusted === true) {
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted);">
+        <span>✅ 画面自动同步已就绪（<strong>右键</strong>点顶栏 Claude ✳️ 图标或点击用量卡片复制即自动更新，0 远端请求）</span>
+        <button class="btn-subtle" onclick="openCalibrateModal('${slotId}')">校准</button>
+      </div>
+    `;
+  }
+  return "";
+}
+
+function barClass(pct) {
+  if (pct === null || pct === undefined) return "";
+  if (pct >= 95) return "full";
+  if (pct >= 75) return "warn";
+  return "ok";
+}
+
+function fillPresetSelect(selId, presets, selectedIp = "") {
+  const sel = document.getElementById(selId);
+  sel.innerHTML = "";
+  let matched = false;
+  for (const p of presets) {
+    const opt = document.createElement("option");
+    opt.value = p.ip;
+    opt.textContent = `${p.ip} — ${p.label}`;
+    if (p.ip === selectedIp) { opt.selected = true; matched = true; }
+    sel.appendChild(opt);
+  }
+  const cust = document.createElement("option");
+  cust.value = "__custom__";
+  cust.textContent = "自定义固定 IP...";
+  if (selectedIp && !matched) cust.selected = true;
+  sel.appendChild(cust);
+}
+
+function onPresetChange(selId, inputId) {
+  const v = document.getElementById(selId).value;
+  const wrap = document.getElementById(inputId + "Wrap");
+  if (wrap) wrap.classList.toggle("hidden", v !== "__custom__");
+}
+
+function renderGateBanner(st) {
+  const banner = document.getElementById("gateBanner");
+  const pill = document.getElementById("gatePill");
+  const title = document.getElementById("gateTitle");
+  const btnLock = document.getElementById("btnLockGate");
+  const btnUnlock = document.getElementById("btnUnlockGate");
+  const btnVerify = document.getElementById("btnVerifyUnlock");
+
+  const hg = st.hostGuard || {};
+  const ep = st.egressProbe || {};
+  const ip = ep.ip || hg.liveIP || "不可达";
+  document.getElementById("liveIpText").textContent = `${ip}${ep.loc ? " (" + ep.loc + ")" : ""}`;
+  document.getElementById("ipv6Text").textContent = ep.ipv6Blocked ? "✅ 已阻断" : `⚠️ 泄漏 (${ep.ipv6})`;
+  document.getElementById("clashChainText").textContent = hg.clashRunning
+    ? `${hg.hostChain || hg.hostSelector || "已连接"}${hg.mcpSyncEnabled ? " · UI联动✓" : ""}`
+    : "Clash Party 未运行";
+  document.getElementById("vmReadonlyText").textContent = hg.vmSelector
+    ? `${hg.vmSelector} (${hg.vmGateState || "-"})`
+    : "未知";
+
+  banner.classList.remove("blocked", "warn");
+  if (!hg.clashRunning || !hg.hasGate) {
+    banner.classList.add("warn");
+    pill.className = "pill pill-amber";
+    pill.textContent = "⚠️ 宿主机门禁未就绪";
+    title.textContent = hg.blockReason || "请确认 Clash Party 正在运行且「宿主机 Claude 门禁」已生效";
+    btnLock.classList.add("hidden");
+    btnUnlock.classList.add("hidden");
+    btnVerify.classList.add("hidden");
+  } else if (hg.gateState === "BLOCKED") {
+    banner.classList.add("blocked");
+    pill.className = "pill pill-red";
+    pill.textContent = "🔴 已全量拦截 (REJECT)";
+    title.textContent = hg.blockReason || "已阻断宿主机发往 Anthropic 的全部请求（Chrome 其他网页与 VM 不受影响）";
+    btnLock.classList.add("hidden");
+    btnUnlock.classList.remove("hidden");
+    btnVerify.classList.remove("hidden");
+  } else if (st.initialized && !st.ipMatchesActiveSlot) {
+    banner.classList.add("blocked");
+    pill.className = "pill pill-red";
+    pill.textContent = "⛔ IP 不匹配";
+    title.textContent = "7896 实测出口 IP 与活跃槽位绑定 IP 不一致，建议立即拦截并切回正确节点";
+    btnLock.classList.remove("hidden");
+    btnUnlock.classList.remove("hidden");
+    btnVerify.classList.add("hidden");
+  } else {
+    pill.className = "pill pill-green";
+    pill.textContent = "🟢 宿主机门禁放行";
+    title.textContent = st.initialized
+      ? "7896 实测出口与当前活跃槽位完全匹配，宿主机 Anthropic 通道正常（后台持续防漂移守护中）"
+      : "宿主机 Clash 门禁与 7896 探针已在线（等待初始化槽位绑定）";
+    btnLock.classList.remove("hidden");
+    btnUnlock.classList.add("hidden");
+    btnVerify.classList.add("hidden");
+  }
+}
+
+function renderSlots(st) {
+  const grid = document.getElementById("slotsGrid");
+  const nowSec = Math.floor(Date.now() / 1000);
+  grid.innerHTML = "";
+
+  const ids = (st.slotOrder && st.slotOrder.length) ? st.slotOrder : Object.keys(st.slots || {});
+  for (const sid of ids) {
+    const s = st.slots[sid];
+    const q = s.quota || {};
+    const fhPct = q.fhPct;
+    const sdPct = q.sdPct;
+    const fhCd = fmtCountdown(q.fhResetsAt, nowSec, fhPct);
+    const sdCd = fmtCountdown(q.sdResetsAt, nowSec, sdPct);
+
+    const card = document.createElement("div");
+    card.className = "card slot-card" + (s.active ? " active" : "");
+
+    const statusBadge = s.active
+      ? `<span class="pill pill-blue">👉 当前活跃${st.claudeRunning ? " · 运行中" : " · 已退出"}</span>`
+      : `<span class="pill pill-gray">待机存档</span>`;
+
+    const initBadge = s.initialized
+      ? `<span class="mono" style="color:var(--muted);">UUID ${s.accountUuid.slice(0,8)}...</span>`
+      : `<span class="pill pill-amber">尚未首次登录</span>`;
+
+    const actionsHtml = s.active
+      ? `
+        <button class="btn-primary grow" onclick="safeLaunchClaude()">安全打开宿主机 Claude</button>
+        <button onclick="syncSessions()">同步另一号会话</button>
+      `
+      : `
+        <button class="btn-primary grow" onclick="startSwitch('${sid}')">一键切换到【${escapeHtml(s.name)}】</button>
+      `;
+
+    card.innerHTML = `
+      <div class="slot-top">
+        <div>
+          <div class="slot-name">${escapeHtml(s.name)} ${statusBadge}</div>
+          <div style="margin-top:4px;">${initBadge}</div>
+        </div>
+        <div class="btn-row">
+          <button class="btn-subtle" onclick="openEditModal('${sid}')">改名/IP</button>
+          <button class="btn-subtle" onclick="openCalibrateModal('${sid}')">校准时间</button>
+          <button class="btn-subtle" onclick="confirmResetSlot('${sid}')">重置</button>
+        </div>
+      </div>
+
+      <div class="slot-ip-box">
+        <div>
+          <span style="color:var(--muted);">绑定固定 IP：</span>
+          <strong class="mono">${escapeHtml(s.boundIP || "未绑定")}</strong>
+          <div style="color:var(--muted);font-size:11.5px;">${escapeHtml(s.boundLabel || "")}</div>
+        </div>
+        ${s.active
+          ? (st.ipMatchesActiveSlot ? `<span class="pill pill-green">IP 匹配</span>` : `<span class="pill pill-red">IP 偏移</span>`)
+          : `<span class="pill pill-gray">独立隔离</span>`
+        }
+      </div>
+
+      <div class="quota-block">
+        <div class="q-item">
+          <div class="q-head">
+            <span class="q-label">5 小时窗口额度</span>
+            <span class="q-pct">${fhPct !== null && fhPct !== undefined ? fhPct + "%" : "—"}</span>
+          </div>
+          <div class="bar"><div class="bar-fill ${barClass(fhPct)}" style="width:${fhPct || 0}%"></div></div>
+          <div class="q-foot">
+            <span class="countdown ${fhCd.ready ? "ready" : ""}" data-cd-ts="${q.fhResetsAt || ""}">${fhCd.text}</span>
+            <span>重置点: ${fmtShortClock(q.fhResetsAt)} · ${sourceLabel(q.fhSource, q.histStale, q.sampleAt)}</span>
+          </div>
+        </div>
+
+        <div class="q-item">
+          <div class="q-head">
+            <span class="q-label">7 天（一周）额度</span>
+            <span class="q-pct">${sdPct !== null && sdPct !== undefined ? sdPct + "%" : "—"}</span>
+          </div>
+          <div class="bar"><div class="bar-fill ${barClass(sdPct)}" style="width:${sdPct || 0}%"></div></div>
+          <div class="q-foot">
+            <span class="countdown ${sdCd.ready ? "ready" : ""}" data-cd-ts="${q.sdResetsAt || ""}">${sdCd.text}</span>
+            <span>重置点: ${fmtTime(q.sdResetsAt)} · ${sourceLabel(q.sdSource, q.histStale, q.sampleAt)}</span>
+          </div>
+        </div>
+        ${s.active ? axHintHtml(st, sid) : ""}
+      </div>
+
+      ${q.limitError ? `<div class="pill pill-amber" style="align-self:flex-start;">限额记录：${escapeHtml(q.limitError)}</div>` : ""}
+
+      <div class="slot-actions">${actionsHtml}</div>
+    `;
+    grid.appendChild(card);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+function tickCountdowns() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  document.querySelectorAll("[data-cd-ts]").forEach(el => {
+    const raw = el.getAttribute("data-cd-ts");
+    if (!raw) return;
+    const ts = parseInt(raw, 10);
+    if (!ts) return;
+    const res = fmtCountdown(ts, nowSec);
+    el.textContent = res.text;
+    el.classList.toggle("ready", res.ready);
+  });
+  document.querySelectorAll("[data-c-ts]").forEach(el => {
+    const raw = el.getAttribute("data-c-ts");
+    if (!raw) return;
+    const ts = parseInt(raw, 10);
+    if (!ts) return;
+    const is7d = el.getAttribute("data-c-7d") === "1";
+    const pctRaw = el.getAttribute("data-c-pct");
+    el.innerHTML = fmtCompactReset(ts, is7d, nowSec, pctRaw === "" ? null : Number(pctRaw));
+  });
+}
+
+function render(st) {
+  STATE = st;
+  if (IS_COMPACT) {
+    renderCompactView(st);
+  } else {
+    renderGateBanner(st);
+  }
+
+  const setupView = document.getElementById("setupView");
+  const mainView = document.getElementById("mainView");
+  const addSlotBtn = document.getElementById("btnAddSlot");
+  if (addSlotBtn) addSlotBtn.classList.toggle("hidden", !st.initialized);
+
+  if (!st.initialized) {
+    setupView.classList.remove("hidden");
+    mainView.classList.add("hidden");
+    const curIp = (st.egressProbe && st.egressProbe.ip) || (st.hostGuard && st.hostGuard.liveIP) || "";
+    const otherDefault = (st.presets.find(p => p.ip !== curIp) || st.presets[1] || st.presets[0]).ip;
+    const sel1 = document.getElementById("initPreset1");
+    const sel2 = document.getElementById("initPreset2");
+    if (!sel1.options.length) {
+      fillPresetSelect("initPreset1", st.presets, curIp || st.presets[0].ip);
+      fillPresetSelect("initPreset2", st.presets, otherDefault);
+      onPresetChange("initPreset1", "initCustomIp1");
+      onPresetChange("initPreset2", "initCustomIp2");
+    } else if (curIp) {
+      if (!initPreset1Touched && sel1.value !== curIp) {
+        fillPresetSelect("initPreset1", st.presets, curIp);
+        onPresetChange("initPreset1", "initCustomIp1");
+      }
+      if (!initPreset2Touched && sel2.value === curIp) {
+        fillPresetSelect("initPreset2", st.presets, otherDefault);
+        onPresetChange("initPreset2", "initCustomIp2");
+      }
+    }
+    const name1El = document.getElementById("initName1");
+    if (!initName1Touched && st.liveAccountLabel && (name1El.value === "宿主机号1" || !name1El.value.trim())) {
+      name1El.value = st.liveAccountLabel;
+    }
+    const acctDesc = st.liveAccountLabel
+      ? `${st.liveAccountLabel} (${st.liveAccountEmail || st.liveAccountUuid.slice(0,8) + "..."})`
+      : (st.liveAccountUuid ? `UUID: ${st.liveAccountUuid.slice(0,8)}...` : "");
+    document.getElementById("setupDetected").textContent = st.liveAccountUuid
+      ? `当前已登录：${acctDesc} | 7896 实测出口：${curIp || "探测中"}`
+      : `宿主机当前未登录 Claude Desktop | 7896 实测出口 IP: ${curIp || "探测中"}`;
+
+    const rp = st.residuePreview || {};
+    const resBadge = document.getElementById("setupResidue");
+    const totalRes = (rp.extraSessionAccounts || 0) + (rp.extraUsageOrgs || 0) + (rp.extraDesktopConfigKeys || 0) + (rp.extraPresetAccounts || 0);
+    if (totalRes > 0) {
+      resBadge.textContent = `初始化将自动清理：${rp.extraSessionAccounts || 0} 个旧账号会话目录 · ${rp.extraUsageOrgs || 0} 个旧组织采样 · ${rp.extraDesktopConfigKeys || 0} 条配置残留 · ${rp.extraPresetAccounts || 0} 个预设旧号（先备份废纸篓）`;
+      resBadge.classList.remove("hidden");
+    } else {
+      resBadge.classList.add("hidden");
+    }
+
+    const lqBox = document.getElementById("setupLiveQuota");
+    const lq = st.liveQuota || {};
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (st.liveAccountUuid) {
+      const fhCd = fmtCountdown(lq.fhResetsAt, nowSec, lq.fhPct);
+      const sdCd = fmtCountdown(lq.sdResetsAt, nowSec, lq.sdPct);
+      const topSrc = (lq.fhSource && lq.fhSource !== "none") ? lq.fhSource : lq.sdSource;
+      lqBox.classList.remove("hidden");
+      lqBox.innerHTML = `
+        <div style="font-size:12px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span>📊 当前宿主机账号本地额度（0 远端请求）</span>
+          <span class="pill ${sourcePillClass(topSrc, lq.histStale)}">${sourceLabel(topSrc, lq.histStale, lq.sampleAt)}</span>
+        </div>
+        <div class="q-item">
+          <div class="q-head"><span>5 小时额度</span><span class="q-pct">${lq.fhPct !== null && lq.fhPct !== undefined ? lq.fhPct + "%" : "—"}</span></div>
+          <div class="bar"><div class="bar-fill ${barClass(lq.fhPct)}" style="width:${lq.fhPct || 0}%"></div></div>
+          <div class="q-foot"><span class="countdown ${fhCd.ready ? "ready" : ""}" data-cd-ts="${lq.fhResetsAt || ""}">${fhCd.text}</span><span>重置: ${fmtShortClock(lq.fhResetsAt)}</span></div>
+        </div>
+        <div class="q-item">
+          <div class="q-head"><span>7 天（一周）额度</span><span class="q-pct">${lq.sdPct !== null && lq.sdPct !== undefined ? lq.sdPct + "%" : "—"}</span></div>
+          <div class="bar"><div class="bar-fill ${barClass(lq.sdPct)}" style="width:${lq.sdPct || 0}%"></div></div>
+          <div class="q-foot"><span class="countdown ${sdCd.ready ? "ready" : ""}" data-cd-ts="${lq.sdResetsAt || ""}">${sdCd.text}</span><span>重置: ${fmtTime(lq.sdResetsAt)}</span></div>
+        </div>
+        ${axHintHtml(st, "live")}
+      `;
+    } else {
+      lqBox.classList.add("hidden");
+    }
+    return;
+  }
+
+  setupView.classList.add("hidden");
+  if (!IS_COMPACT) {
+    mainView.classList.remove("hidden");
+    renderSlots(st);
+  }
+
+  const m = st.memories || {};
+  document.getElementById("memDetail").textContent =
+    `当前共享：${m.projectDirs || 0} 个项目目录共 ${m.memoryFiles || 0} 条记忆、${m.jsonlCount || 0} 份对话记录${m.hasGlobalClaudeMd ? "（含全局 CLAUDE.md）" : ""}。`;
+
+  const ce = st.chromeExt || {};
+  const cePill = document.getElementById("chromeExtPill");
+  if (ce.permissionDenied) {
+    cePill.className = "pill pill-amber";
+    cePill.textContent = "需磁盘访问权限";
+  } else if (!ce.extensionInstalled && !(ce.claudeCookieCount > 0)) {
+    cePill.className = "pill pill-green";
+    cePill.textContent = "干净";
+  } else if (ce.hasExtensionData || ce.claudeCookieCount > 0) {
+    cePill.className = "pill pill-amber";
+    cePill.textContent = `插件/Cookie (${ce.claudeCookieCount}条)`;
+  } else {
+    cePill.className = "pill pill-green";
+    cePill.textContent = "插件已装 · 干净";
+  }
+  const profList = (ce.profilesDetail || []).map(p => {
+    const tags = [];
+    if (p.extInstalled) tags.push(p.extData ? "插件已登录" : "插件干净");
+    if (p.cookies > 0) tags.push(`Cookie ${p.cookies}条`);
+    return `${p.profile}（${tags.join(" / ")}）`;
+  });
+  document.getElementById("chromeProfilesLine").textContent = ce.permissionDenied
+    ? (ce.warning || "macOS 系统隐私拦截了读取 Chrome 数据目录（不影响 Claude 切号与自动关 claude.ai 标签页）。")
+    : (profList.length ? `检测到相关 Profile：${profList.join("、")}` : "所有 Chrome Profile 均无 Claude Cookie 或插件数据。");
+  const fdaWrap = document.getElementById("chromeFdaBtnWrap");
+  if (fdaWrap) fdaWrap.classList.toggle("hidden", !ce.permissionDenied);
+  document.getElementById("chkSyncChromeExt").checked = !!(st.settings && st.settings.syncChromeExt);
+  const chkSess = document.getElementById("chkSyncSessionsOnSwitch");
+  if (chkSess) chkSess.checked = !!(st.settings && st.settings.syncSessionsOnSwitch);
+
+  const fw = st.firewall || {};
+  const fwPill = document.getElementById("fwPill");
+  fwPill.className = "pill " + (fw.ok ? "pill-green" : "pill-amber");
+  fwPill.textContent = fw.ok ? "双保险正常" : "需检查";
+  document.getElementById("fwDetail").textContent = fw.summary || "检测中...";
+  document.getElementById("fwExtra").textContent =
+    `LuLu：Claude=${fw.claudeBlockExternal ? "已封外网" : "缺失"} · Chrome=${fw.chromeBlockExternal ? "已封外网" : "缺失"} · 系统代理=${fw.sysProxyEnabled ? "开" : "关"} · claude-code 已由 Clash「宿主机 Claude 门禁」接管`;
+}
+
+async function loadState(probe = false) {
+  try {
+    const st = await api(`/api/state?probe=${probe ? 1 : 0}`);
+    render(st);
+  } catch (e) {
+    const ipEl = document.getElementById("cIp");
+    const alEl = document.getElementById("cAlert");
+    if (ipEl && !STATE) ipEl.textContent = "后端异常";
+    if (alEl) {
+      alEl.textContent = "加载状态失败：" + (e.message || e);
+      alEl.classList.remove("hidden");
+    }
+    toast("加载状态失败: " + e.message);
+  }
+}
+
+async function triggerProbe() {
+  const btn = document.getElementById("btnProbe");
+  btn.disabled = true;
+  btn.textContent = "测速中...";
+  try {
+    const res = await api("/api/probe", "POST", {});
+    render(res.state);
+    toast("已完成 7896 真实出口 IP 实测");
+  } catch (e) {
+    toast("测 IP 失败: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "测 IP";
+  }
+}
+
+async function submitInit() {
+  const getIp = (selId, inpId) => {
+    const v = document.getElementById(selId).value;
+    return v === "__custom__" ? document.getElementById(inpId).value.trim() : v;
+  };
+  const ip1 = getIp("initPreset1", "initCustomIp1");
+  const ip2 = getIp("initPreset2", "initCustomIp2");
+  if (!ip1 || !ip2) return toast("请填写两个槽位的固定 IP");
+  try {
+    const res = await api("/api/init", "POST", {
+      slot1Name: document.getElementById("initName1").value.trim() || "宿主机号1",
+      slot1IP: ip1,
+      slot2Name: document.getElementById("initName2").value.trim() || "宿主机号2",
+      slot2IP: ip2,
+    });
+    render(res.state);
+    nativeAction("refreshMenuBar");
+    const ts = res.trimSummary || {};
+    const cleaned = (ts.legacySessionsArchived || 0) + (ts.configKeysRemoved || 0) + (ts.desktopConfigKeysRemoved || 0);
+    toast(cleaned > 0 ? `✅ 初始化完成，已自动裁剪多号残留并启用门禁！` : "✅ 初始化完成，宿主机门禁已激活！");
+  } catch (e) {
+    toast("初始化失败: " + e.message);
+  }
+}
+
+function showModal(html) {
+  document.getElementById("modalBox").innerHTML = html;
+  document.getElementById("modalBackdrop").classList.add("open");
+  syncCompactHeight(470);
+}
+function closeModal() {
+  document.getElementById("modalBackdrop").classList.remove("open");
+  syncCompactHeight();
+}
+
+async function startSwitch(targetSlot, force = false) {
+  const name = STATE.slots[targetSlot].name;
+  const chkSess = document.getElementById("chkSyncSessionsOnSwitch");
+  const syncSessionsOnSwitch = chkSess ? chkSess.checked : !!(STATE.settings && STATE.settings.syncSessionsOnSwitch);
+  showModal(`
+    <h2>🔄 正在切换到宿主机【${escapeHtml(name)}】...</h2>
+    <p class="info-desc">铁律流程：检查活跃写入 → 关 Chrome Claude 标签页 → 先锁「宿主机 Claude 门禁」REJECT → 退 Claude 并校验零进程 → 原子换仓 + 清洗多号 UUID${syncSessionsOnSwitch ? " + 对齐会话" : "（不导入旧会话）"} → MCP 联动切 Clash 节点 → 7896 实测出口 IP → 解锁放行并启动</p>
+    <div style="padding:18px 0;text-align:center;color:var(--muted);">⏳ 执行中，请稍候（约 3~7 秒）...</div>
+  `);
+  try {
+    const chk = document.getElementById("chkSyncChromeExt");
+    const syncChromeExt = chk ? chk.checked : !!(STATE.settings && STATE.settings.syncChromeExt);
+    const res = await api("/api/switch", "POST", { targetSlot, force, syncChromeExt, syncSessionsOnSwitch });
+    if (res.needsConfirm) {
+      showModal(`
+        <h2>⚠️ 切换前安全确认</h2>
+        <p style="margin-bottom:12px;">${escapeHtml(res.activeWork && res.activeWork.reason || "检测到活跃任务正在运行")}</p>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button onclick="closeModal()">暂不切换</button>
+          <button class="btn-primary" onclick="startSwitch('${targetSlot}', true)">确认继续切换</button>
+        </div>
+      `);
+      return;
+    }
+    if (res.state) { render(res.state); nativeAction("refreshMenuBar"); }
+    const items = (res.steps || []).map(s => `
+      <li class="step-item ${s.ok ? "" : "fail"}">
+        <span>${s.ok ? "✅" : "⛔"}</span>
+        <div><strong>${escapeHtml(s.step)}</strong><div style="color:var(--muted);font-size:12px;">${escapeHtml(s.detail)}</div></div>
+      </li>
+    `).join("");
+
+    const freshTip = res.isFreshSlot && res.ok
+      ? `<div class="pill pill-blue" style="margin:8px 0;display:block;border-radius:8px;padding:8px 10px;white-space:normal;">💡 这是【${escapeHtml(name)}】首次登录：请在 Chrome 里用专属个人资料或无痕窗口完成 OAuth，登录后点一下左上角 &lt;/&gt; Code 等 3 秒，再回来点「同步会话」即可拉齐旧会话（旧会话仅供回看，续聊请点 + New）！</div>`
+      : "";
+
+    showModal(`
+      <h2>${res.ok ? `✅ 已切换到宿主机【${escapeHtml(name)}】` : `⛔ 7896 出口 IP 核验未通过（已拦截 Anthropic）`}</h2>
+      <ul class="step-list">${items}</ul>
+      ${freshTip}
+      <div class="btn-row" style="justify-content:flex-end;margin-top:10px;">
+        ${res.blocked ? `<button class="btn-success" onclick="closeModal();unlockGate(false)">已切好节点，重新核验放行</button>` : ""}
+        <button class="btn-primary" onclick="closeModal()">关闭</button>
+      </div>
+    `);
+  } catch (e) {
+    showModal(`
+      <h2>❌ 切换失败（门禁已保持安全状态）</h2>
+      <p style="color:var(--red);margin:10px 0;">${escapeHtml(e.message)}</p>
+      <div class="btn-row" style="justify-content:flex-end;"><button onclick="closeModal()">关闭</button></div>
+    `);
+  }
+}
+
+async function lockGate() {
+  try {
+    const res = await api("/api/gate/lock", "POST", {});
+    render(res.state);
+    nativeAction("refreshMenuBar");
+    toast(res.msg || "已开启宿主机 Anthropic 熔断拦截");
+  } catch (e) { toast(e.message); }
+}
+
+async function unlockGate(autoSwitch) {
+  try {
+    toast("正在经 7896 核验宿主机出口 IP...");
+    const res = await api("/api/gate/unlock", "POST", { autoSwitch });
+    render(res.state);
+    nativeAction("refreshMenuBar");
+    toast(res.msg || (res.ok ? "已放行" : "核验未通过，继续拦截"));
+  } catch (e) { toast(e.message); }
+}
+
+async function safeLaunchClaude() {
+  try {
+    const res = await api("/api/claude/launch", "POST", {});
+    render(res.state);
+    nativeAction("refreshMenuBar");
+    toast(res.msg || (res.ok ? "已打开宿主机 Claude Desktop" : "已拦截启动"));
+  } catch (e) { toast(e.message); }
+}
+
+async function syncSessions() {
+  try {
+    toast("正在同步其他槽位的最新会话...");
+    const res = await api("/api/sync-sessions", "POST", {});
+    render(res.state);
+    const s = res.sync || {};
+    toast(s.ready ? `✅ 已同步 ${(s.synced||[]).length} 个活跃会话（续聊请点 + New）` : "请先登录并点一下 </> Code 等 3 秒再同步");
+  } catch (e) { toast(e.message); }
+}
+
+async function toggleSyncChromeExt(val) {
+  try {
+    const res = await api("/api/settings", "POST", { syncChromeExt: val });
+    render(res.state);
+    toast(val ? "已开启 Chrome 插件与 Cookie 按槽位隔离" : "已关闭 Chrome 重启隔离（仍自动关 claude.ai 标签页）");
+  } catch (e) { toast(e.message); }
+}
+
+async function toggleSyncSessionsOnSwitch(val) {
+  try {
+    const res = await api("/api/settings", "POST", { syncSessionsOnSwitch: val });
+    render(res.state);
+    toast(val ? "已开启切号自动同步另一槽位活跃会话" : "已关闭切号自动同步会话（切号不导入旧会话）");
+  } catch (e) { toast(e.message); }
+}
+
+function openFullDiskAccessSettings() {
+  nativeAction("openFullDiskAccess");
+  toast("请在「完全磁盘访问权限」移除旧条目后点击 + 添加「宿主机 Claude 账号管家」，并点退出并重新打开");
+}
+
+function openAddSlotModal() {
+  const usedIps = new Set(Object.values(STATE.slots || {}).map(s => s.boundIP));
+  const avail = (STATE.presets || []).find(p => !usedIps.has(p.ip));
+  showModal(`
+    <h2>➕ 添加新宿主机账号槽位</h2>
+    <div class="field"><label>槽位名称</label><input id="addName" value="宿主机号${Object.keys(STATE.slots||{}).length + 1}"></div>
+    <div class="field"><label>绑定固定节点（允许与现有槽位同 IP）</label><select id="addPreset" onchange="onPresetChange('addPreset','addCustomIp')"></select></div>
+    <div id="addCustomIpWrap" class="field hidden"><label>自定义固定 IPv4</label><input id="addCustomIp" placeholder="例如 1.2.3.4"></div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:12px;">
+      <button onclick="closeModal()">取消</button>
+      <button class="btn-primary" onclick="submitAddSlot()">创建槽位</button>
+    </div>
+  `);
+  fillPresetSelect("addPreset", STATE.presets || [], avail ? avail.ip : "__custom__");
+  onPresetChange("addPreset", "addCustomIp");
+}
+
+async function submitAddSlot() {
+  const v = document.getElementById("addPreset").value;
+  const ip = v === "__custom__" ? document.getElementById("addCustomIp").value.trim() : v;
+  try {
+    const res = await api("/api/slot/add", "POST", {
+      name: document.getElementById("addName").value.trim(),
+      boundIP: ip,
+    });
+    render(res.state);
+    closeModal();
+    toast("✅ 新槽位已创建");
+  } catch (e) { toast(e.message); }
+}
+
+function openEditModal(sid) {
+  const s = STATE.slots[sid];
+  showModal(`
+    <h2>编辑【${escapeHtml(s.name)}】名称与固定出口 IP</h2>
+    <div class="field"><label>槽位名称</label><input id="edName" value="${escapeHtml(s.name)}"></div>
+    <div class="field"><label>绑定固定节点</label><select id="edPreset" onchange="onPresetChange('edPreset','edCustomIp')"></select></div>
+    <div id="edCustomIpWrap" class="field hidden"><label>自定义固定 IPv4</label><input id="edCustomIp" value="${escapeHtml(s.boundIP)}"></div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:12px;">
+      <button onclick="closeModal()">取消</button>
+      <button class="btn-primary" onclick="saveSlotEdit('${sid}')">保存</button>
+    </div>
+  `);
+  fillPresetSelect("edPreset", STATE.presets, s.boundIP);
+  onPresetChange("edPreset", "edCustomIp");
+}
+
+async function saveSlotEdit(sid) {
+  const v = document.getElementById("edPreset").value;
+  const ip = v === "__custom__" ? document.getElementById("edCustomIp").value.trim() : v;
+  try {
+    const res = await api("/api/slot/update", "POST", {
+      slotId: sid,
+      name: document.getElementById("edName").value.trim(),
+      boundIP: ip,
+    });
+    render(res.state);
+    closeModal();
+    toast("✅ 槽位配置已保存");
+  } catch (e) { toast(e.message); }
+}
+
+function openCalibrateModal(sid) {
+  const isLive = (sid === "live" || !STATE.initialized);
+  const name = isLive ? "当前宿主机账号" : STATE.slots[sid].name;
+  const q = isLive ? (STATE.liveQuota || {}) : (STATE.slots[sid].quota || {});
+  const toLocalInput = ts => {
+    if (!ts) return "";
+    const d = new Date(ts * 1000);
+    const pad = n => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  showModal(`
+    <h2>校准/同步【${escapeHtml(name)}】5h &amp; 7d 额度</h2>
+    <p class="info-desc" style="margin-bottom:10px;">
+      可直接把 Claude 用量弹窗文字粘贴到下方自动解析，或右键顶栏 Claude ✳️ 点击卡片复制（自动离线 Vision OCR 识别，全程 0 远端请求）。
+    </p>
+    <div class="field">
+      <label>📋 快速粘贴 Claude 用量文字（可选，支持英文/中文及 41% · Resets 4h 格式）</label>
+      <textarea id="calPaste" rows="3" style="padding:8px 10px;border-radius:8px;border:1px solid var(--card-border);background:var(--bg);color:var(--text);font-family:inherit;font-size:12px;resize:vertical;" placeholder="例如：&#10;5-hour limit 41% · Resets 4h&#10;Weekly · all models 96% · Resets Tue 11:00 AM"></textarea>
+    </div>
+    <div class="form-grid" style="margin-top:4px;">
+      <div class="field"><label>5h 已用 (%)</label><input id="cal5hPct" type="number" min="0" max="100" step="1" value="${q.fhPct !== null && q.fhPct !== undefined ? q.fhPct : ""}"></div>
+      <div class="field"><label>7d 已用 (%)</label><input id="cal7dPct" type="number" min="0" max="100" step="1" value="${q.sdPct !== null && q.sdPct !== undefined ? q.sdPct : ""}"></div>
+    </div>
+    <div class="field"><label>5 小时窗口下次重置时间</label><input id="cal5h" type="datetime-local" value="${toLocalInput(q.fhResetsAt)}"></div>
+    <div class="field"><label>7 天（一周）下次重置时间</label><input id="cal7d" type="datetime-local" value="${toLocalInput(q.sdResetsAt)}"></div>
+    <div class="btn-row" style="justify-content:space-between;margin-top:12px;">
+      <button class="btn-subtle" onclick="saveCalibrate('${sid}', true)">清除校准</button>
+      <div class="btn-row">
+        <button onclick="closeModal()">取消</button>
+        <button class="btn-primary" onclick="saveCalibrate('${sid}', false)">保存并刷新</button>
+      </div>
+    </div>
+  `);
+}
+
+async function saveCalibrate(sid, clear) {
+  const parseTs = id => {
+    const v = document.getElementById(id).value;
+    return v ? Math.floor(new Date(v).getTime() / 1000) : null;
+  };
+  const parseNum = id => {
+    const v = document.getElementById(id).value.trim();
+    return v === "" ? null : Number(v);
+  };
+  try {
+    const pasteText = clear ? "" : (document.getElementById("calPaste").value || "").trim();
+    const payload = clear ? { slotId: sid, clear: true } : (
+      pasteText ? { slotId: sid, pasteText } : {
+        slotId: sid,
+        fhPct: parseNum("cal5hPct"),
+        sdPct: parseNum("cal7dPct"),
+        fhResetsAt: parseTs("cal5h"),
+        sdResetsAt: parseTs("cal7d"),
+      }
+    );
+    const res = await api("/api/slot/calibrate", "POST", payload);
+    render(res.state);
+    nativeAction("refreshMenuBar");
+    closeModal();
+    toast(clear ? "已清除校准" : "✅ 额度与重置时间已更新");
+  } catch (e) { toast(e.message); }
+}
+
+function confirmResetSlot(sid) {
+  const s = STATE.slots[sid];
+  showModal(`
+    <h2>⚠️ 重置【${escapeHtml(s.name)}】为全新空白？</h2>
+    <p class="info-desc" style="margin:10px 0;">仅清空该槽位的登录态、Cookie 与独立设备 ID（旧存档自动备份至废纸篓）；<strong>其他槽位、本地共享记忆和历史对话均完整保留</strong>。</p>
+    <div class="btn-row" style="justify-content:flex-end;">
+      <button onclick="closeModal()">取消</button>
+      <button class="btn-danger" onclick="doResetSlot('${sid}')">确认重置</button>
+    </div>
+  `);
+}
+
+async function doResetSlot(sid) {
+  try {
+    const res = await api("/api/slot/reset", "POST", { slotId: sid });
+    render(res.state);
+    closeModal();
+    toast("✅ 槽位已重置（原存档已进废纸篓）");
+  } catch (e) { toast(e.message); }
+}
+
+document.getElementById("modalBackdrop").addEventListener("click", e => {
+  if (e.target.id === "modalBackdrop") closeModal();
+});
+
+loadState(true);
+setInterval(() => { if (!document.hidden) loadState(false); }, 20000);
+countdownTimer = setInterval(() => { if (!document.hidden) tickCountdowns(); }, 1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+[
+  {
+    "id": "node_a",
+    "ip": "203.0.113.10",
+    "label": "示例固定节点 A（家宽）",
+    "clashGroup": "Fixed-Node-A",
+    "paymentSafe": true
+  },
+  {
+    "id": "node_b",
+    "ip": "198.51.100.20",
+    "label": "示例固定节点 B（家宽）",
+    "clashGroup": "Fixed-Node-B",
+    "paymentSafe": true
+  }
+]

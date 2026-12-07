@@ -1,0 +1,31 @@
+# Local personal presets & runtime vault (NEVER commit!)
+presets.local.json
+*.local.json
+.claude-account-vault/
+vault/
+.env
+.env.*
+
+# Build outputs & binaries
+dist/
+build/
+*.app/
+*.exe
+*.msi
+*.dmg
+*.zip
+bin/
+obj/
+*.user
+*.suo
+
+# Python & OS clutter
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+*.log

@@ -46,7 +46,7 @@
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Helvetica Neue", sans-serif;
     background: var(--bg);
     color: var(--text);
     font-size: 13.5px;
@@ -262,7 +262,7 @@
       <div class="logo">C</div>
       <div>
         <h1>宿主机 Claude 账号管家</h1>
-        <div class="subtitle">免清理秒切 · 0 远端探测 · 7896 真实出口核验 · 宿主机 Claude 门禁 + LuLu 双保险（零干扰 VM）</div>
+        <div id="appSubtitle" class="subtitle">免清理秒切 · 0 远端探测 · 7896 真实出口核验 · 宿主机 Claude 门禁 + LuLu 双保险（零干扰 VM）</div>
       </div>
     </div>
     <div class="btn-row">
@@ -286,7 +286,7 @@
         <span>7896 实测出口：<strong id="liveIpText" class="mono">-</strong></span>
         <span>IPv6：<strong id="ipv6Text">-</strong></span>
         <span>宿主机链路：<strong id="clashChainText">-</strong></span>
-        <span>VM 现状（只读）：<strong id="vmReadonlyText">-</strong></span>
+        <span id="vmReadonlyWrap">VM 现状（只读）：<strong id="vmReadonlyText">-</strong></span>
       </div>
     </div>
     <div class="btn-row">
@@ -389,7 +389,7 @@
 
       <div class="card">
         <div class="info-title">
-          <span>🧱 LuLu 防直连 &amp; 宿主机门禁</span>
+          <span id="fwCardTitle">🧱 LuLu 防直连 &amp; 宿主机门禁</span>
           <span id="fwPill" class="pill pill-gray">检测中</span>
         </div>
         <div id="fwDetail" class="info-desc">加载中...</div>
@@ -414,7 +414,13 @@ let countdownTimer = null;
 if (IS_COMPACT) {
   document.body.classList.add("compact");
 }
-if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp) {
+function isNativeHost() {
+  return !!(
+    (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp) ||
+    (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function")
+  );
+}
+if (isNativeHost()) {
   if (UI_MODE === "popover") {
     document.getElementById("btnNativePin").classList.remove("hidden");
     document.getElementById("btnNativeExpand").classList.remove("hidden");
@@ -428,9 +434,11 @@ if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandl
 
 function nativeAction(action, extra = null) {
   try {
+    const payload = extra ? Object.assign({ action }, extra) : { action };
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp) {
-      const payload = extra ? Object.assign({ action }, extra) : { action };
       window.webkit.messageHandlers.nativeApp.postMessage(payload);
+    } else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
+      window.chrome.webview.postMessage(payload);
     }
   } catch (e) {}
 }
@@ -574,11 +582,13 @@ function renderCompactView(st) {
   const pBtn = document.getElementById("cPinBtn");
   const alertEl = document.getElementById("cAlertLine");
 
+  const isWin = (st && st.platform === "windows");
   const hg = st.hostGuard || {};
   const ep = st.egressProbe || {};
   const fw = st.firewall || {};
   const ip = ep.ip || hg.liveIP || "不可达";
-  pBtn.textContent = UI_MODE === "float" ? "顶栏" : "📌";
+  pBtn.textContent = UI_MODE === "float" ? (isWin ? "托盘" : "顶栏") : "📌";
+  pBtn.title = isWin ? "置顶浮窗 / 收回托盘" : "置顶浮窗 / 收回顶栏";
   topbar.classList.remove("blocked", "warn");
   alertEl.classList.add("hidden");
 
@@ -616,7 +626,7 @@ function renderCompactView(st) {
     gBtn.textContent = "🔒";
     gBtn.title = "立即熔断拦截宿主机 Anthropic";
     if (fw.ok === false) {
-      alertEl.textContent = fw.summary || "⚠️ 请检查 LuLu 防火墙状态";
+      alertEl.textContent = fw.summary || (isWin ? "⚠️ 请检查 Windows 防直连防火墙状态" : "⚠️ 请检查 LuLu 防火墙状态");
       alertEl.classList.remove("hidden");
     } else if (st.settings && st.settings.syncChromeExt && st.chromeExt && st.chromeExt.permissionDenied) {
       alertEl.textContent = "⚠️ 已开启 Chrome 隔离但缺完全磁盘访问权限，切号将被拦截（点展开去授权）";
@@ -677,8 +687,10 @@ function renderCompactView(st) {
 
   const ax = st.axStatus || {};
   const foot = document.getElementById("compactFoot");
-  let axLink = `<span title="右键点顶部 Claude ✳️ 图标即自动同步最新 5h/7d 额度与重置时间（0 远端请求）">✓ 已授权 · 右键 Claude ✳️ 同步</span>`;
-  if (ax.trusted === false) {
+  let axLink = isWin
+    ? `<span title="纯本地读取 IndexedDB 与本地采样（0 远端 Anthropic 请求）">✓ 本地离线监测 · 0 远端</span>`
+    : `<span title="右键点顶部 Claude ✳️ 图标即自动同步最新 5h/7d 额度与重置时间（0 远端请求）">✓ 已授权 · 右键 Claude ✳️ 同步</span>`;
+  if (!isWin && ax.trusted === false) {
     axLink = `<button class="c-link warn" onclick="requestAxWithTip()">🔓 授权画面自动同步</button>`;
   } else if (ax.lastHitAt) {
     axLink = `<span style="color:var(--green);" title="最近同步于 ${fmtShortClock(ax.lastHitAt)}（${escapeHtml(ax.debug || "local")} · 0 远端请求）">✓ 已同步 ${fmtShortClock(ax.lastHitAt).slice(0,5)}</span>`;
@@ -694,6 +706,14 @@ function renderCompactView(st) {
 }
 
 function axHintHtml(st, slotId) {
+  if (st && st.platform === "windows") {
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted);">
+        <span>✅ 纯本地 IndexedDB 离线额度读取（全程 0 远端 Anthropic 请求，可随时粘贴校准）</span>
+        <button class="btn-subtle" onclick="openCalibrateModal('${slotId}')">粘贴/校准</button>
+      </div>
+    `;
+  }
   const ax = st.axStatus || {};
   const isNative = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp);
   if (isNative && ax.trusted === false) {
@@ -757,6 +777,14 @@ function renderGateBanner(st) {
   const btnUnlock = document.getElementById("btnUnlockGate");
   const btnVerify = document.getElementById("btnVerifyUnlock");
 
+  const isWin = (st && st.platform === "windows");
+  const subEl = document.getElementById("appSubtitle");
+  if (subEl && isWin) {
+    subEl.textContent = "免清理秒切 · 0 远端探测 · 7896 真实出口核验 · 宿主机 Claude 门禁 + Windows 防火墙双保险";
+  }
+  const unpinBtn = document.getElementById("btnNativeUnpin");
+  if (unpinBtn && isWin) unpinBtn.textContent = "回托盘";
+
   const hg = st.hostGuard || {};
   const ep = st.egressProbe || {};
   const ip = ep.ip || hg.liveIP || "不可达";
@@ -765,6 +793,8 @@ function renderGateBanner(st) {
   document.getElementById("clashChainText").textContent = hg.clashRunning
     ? `${hg.hostChain || hg.hostSelector || "已连接"}${hg.mcpSyncEnabled ? " · UI联动✓" : ""}`
     : "Clash Party 未运行";
+  const vmWrap = document.getElementById("vmReadonlyWrap");
+  if (vmWrap) vmWrap.classList.toggle("hidden", isWin && !hg.vmSelector);
   document.getElementById("vmReadonlyText").textContent = hg.vmSelector
     ? `${hg.vmSelector} (${hg.vmGateState || "-"})`
     : "未知";
@@ -975,8 +1005,9 @@ function render(st) {
     const rp = st.residuePreview || {};
     const resBadge = document.getElementById("setupResidue");
     const totalRes = (rp.extraSessionAccounts || 0) + (rp.extraUsageOrgs || 0) + (rp.extraDesktopConfigKeys || 0) + (rp.extraPresetAccounts || 0);
+    const trashLabel = (st.platform === "windows") ? "本地备份目录" : "废纸篓";
     if (totalRes > 0) {
-      resBadge.textContent = `初始化将自动清理：${rp.extraSessionAccounts || 0} 个旧账号会话目录 · ${rp.extraUsageOrgs || 0} 个旧组织采样 · ${rp.extraDesktopConfigKeys || 0} 条配置残留 · ${rp.extraPresetAccounts || 0} 个预设旧号（先备份废纸篓）`;
+      resBadge.textContent = `初始化将自动清理：${rp.extraSessionAccounts || 0} 个旧账号会话目录 · ${rp.extraUsageOrgs || 0} 个旧组织采样 · ${rp.extraDesktopConfigKeys || 0} 条配置残留 · ${rp.extraPresetAccounts || 0} 个预设旧号（先备份${trashLabel}）`;
       resBadge.classList.remove("hidden");
     } else {
       resBadge.classList.add("hidden");
@@ -1023,11 +1054,19 @@ function render(st) {
   document.getElementById("memDetail").textContent =
     `当前共享：${m.projectDirs || 0} 个项目目录共 ${m.memoryFiles || 0} 条记忆、${m.jsonlCount || 0} 份对话记录${m.hasGlobalClaudeMd ? "（含全局 CLAUDE.md）" : ""}。`;
 
+  const isWin = (st.platform === "windows");
   const ce = st.chromeExt || {};
+  const ceDetail = document.getElementById("chromeDetail");
+  if (ceDetail && isWin) {
+    ceDetail.textContent = "开启下方隔离时将优雅退出 Chrome 并校验 Network\\Cookies 完全解锁（保留其他网站与标签页）；门禁拦截态下同步阻断插件与网页后台请求。";
+  }
   const cePill = document.getElementById("chromeExtPill");
   if (ce.permissionDenied) {
     cePill.className = "pill pill-amber";
     cePill.textContent = "需磁盘访问权限";
+  } else if (ce.cookiesLocked) {
+    cePill.className = "pill pill-amber";
+    cePill.textContent = "Chrome 运行中(已锁)";
   } else if (!ce.extensionInstalled && !(ce.claudeCookieCount > 0)) {
     cePill.className = "pill pill-green";
     cePill.textContent = "干净";
@@ -1041,7 +1080,8 @@ function render(st) {
   const profList = (ce.profilesDetail || []).map(p => {
     const tags = [];
     if (p.extInstalled) tags.push(p.extData ? "插件已登录" : "插件干净");
-    if (p.cookies > 0) tags.push(`Cookie ${p.cookies}条`);
+    if (p.locked) tags.push("Cookies占用中");
+    else if (p.cookies > 0) tags.push(`Cookie ${p.cookies}条`);
     return `${p.profile}（${tags.join(" / ")}）`;
   });
   const chromeLineEl = document.getElementById("chromeProfilesLine");
@@ -1050,17 +1090,21 @@ function render(st) {
     chromeLineEl.style.color = syncChromeOn ? "var(--red)" : "";
     chromeLineEl.style.fontWeight = syncChromeOn ? "600" : "";
     chromeLineEl.textContent = syncChromeOn
-      ? "⛔ 已开启 Chrome 隔离但缺少完全磁盘访问权限（切号将被安全拦截以防串号）！请点下方按钮移除旧条目并重新勾选后重启管家。"
-      : (ce.warning || "macOS 系统隐私拦截了读取 Chrome 数据目录（当前未开启 Chrome 插件隔离，不影响 Claude 切号）。");
+      ? (isWin
+          ? "⛔ 已开启 Chrome 隔离但无法访问 Chrome 数据目录（切号将被安全拦截以防串号）！请检查目录权限或关闭占用程序。"
+          : "⛔ 已开启 Chrome 隔离但缺少完全磁盘访问权限（切号将被安全拦截以防串号）！请点下方按钮移除旧条目并重新勾选后重启管家。")
+      : (ce.warning || (isWin ? "无法读取 Chrome 数据目录（当前未开启 Chrome 插件隔离，不影响 Claude 切号）。" : "macOS 系统隐私拦截了读取 Chrome 数据目录（当前未开启 Chrome 插件隔离，不影响 Claude 切号）。"));
   } else {
     chromeLineEl.style.color = "";
     chromeLineEl.style.fontWeight = "";
-    chromeLineEl.textContent = profList.length
-      ? `检测到相关 Profile：${profList.join("、")}`
-      : "所有 Chrome Profile 均无 Claude Cookie 或插件数据。";
+    chromeLineEl.textContent = ce.cookiesLocked && ce.warning
+      ? `${ce.warning}${profList.length ? " 相关 Profile：" + profList.join("、") : ""}`
+      : (profList.length
+          ? `检测到相关 Profile：${profList.join("、")}`
+          : "所有 Chrome Profile 均无 Claude Cookie 或插件数据。");
   }
   const fdaWrap = document.getElementById("chromeFdaBtnWrap");
-  if (fdaWrap) fdaWrap.classList.toggle("hidden", !ce.permissionDenied);
+  if (fdaWrap) fdaWrap.classList.toggle("hidden", isWin || !ce.permissionDenied);
   const realignWrap = document.getElementById("chromeRealignBtnWrap");
   if (realignWrap) realignWrap.classList.toggle("hidden", !st.initialized || !!ce.permissionDenied);
   document.getElementById("chkSyncChromeExt").checked = syncChromeOn;
@@ -1068,12 +1112,15 @@ function render(st) {
   if (chkSess) chkSess.checked = !!(st.settings && st.settings.syncSessionsOnSwitch);
 
   const fw = st.firewall || {};
+  const fwTitle = document.getElementById("fwCardTitle");
+  if (fwTitle) fwTitle.textContent = isWin ? "🧱 Windows 防直连 & 宿主机门禁" : "🧱 LuLu 防直连 & 宿主机门禁";
   const fwPill = document.getElementById("fwPill");
   fwPill.className = "pill " + (fw.ok ? "pill-green" : "pill-amber");
   fwPill.textContent = fw.ok ? "双保险正常" : "需检查";
   document.getElementById("fwDetail").textContent = fw.summary || "检测中...";
-  document.getElementById("fwExtra").textContent =
-    `LuLu：Claude=${fw.claudeBlockExternal ? "已封外网" : "缺失"} · Chrome=${fw.chromeBlockExternal ? "已封外网" : "缺失"} · 系统代理=${fw.sysProxyEnabled ? "开" : "关"} · claude-code 已由 Clash「宿主机 Claude 门禁」接管`;
+  document.getElementById("fwExtra").textContent = isWin
+    ? `Defender：Claude=${fw.claudeBlockExternal ? "已封外网" : "缺失"} · Chrome=${fw.chromeBlockExternal ? "已封外网" : "缺失"} · Mihomo入站=${fw.mihomoInboundAllow ? "已放行" : "待补"} · 系统代理=${fw.sysProxyEnabled ? "开" : "关"} · 自动同步=${fw.autoSyncTaskReady ? "就绪" : "未检出"}`
+    : `LuLu：Claude=${fw.claudeBlockExternal ? "已封外网" : "缺失"} · Chrome=${fw.chromeBlockExternal ? "已封外网" : "缺失"} · 系统代理=${fw.sysProxyEnabled ? "开" : "关"} · claude-code 已由 Clash「宿主机 Claude 门禁」接管`;
 }
 
 async function loadState(probe = false) {
@@ -1136,10 +1183,12 @@ async function submitInit() {
 function showModal(html) {
   document.getElementById("modalBox").innerHTML = html;
   document.getElementById("modalBackdrop").classList.add("open");
+  nativeAction("modalState", { open: true });
   syncCompactHeight(470);
 }
 function closeModal() {
   document.getElementById("modalBackdrop").classList.remove("open");
+  nativeAction("modalState", { open: false });
   syncCompactHeight();
 }
 
@@ -1377,10 +1426,13 @@ function openCalibrateModal(sid) {
     const pad = n => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
+  const calTip = (STATE && STATE.platform === "windows")
+    ? "可直接把 Claude 用量页面文字粘贴到下方自动解析，或手动微调 5h / 7d 比例与重置时间（全程 0 远端 Anthropic 请求）。"
+    : "可直接把 Claude 用量弹窗文字粘贴到下方自动解析，或右键顶栏 Claude ✳️ 点击卡片复制（自动离线 Vision OCR 识别，全程 0 远端请求）。";
   showModal(`
     <h2>校准/同步【${escapeHtml(name)}】5h &amp; 7d 额度</h2>
     <p class="info-desc" style="margin-bottom:10px;">
-      可直接把 Claude 用量弹窗文字粘贴到下方自动解析，或右键顶栏 Claude ✳️ 点击卡片复制（自动离线 Vision OCR 识别，全程 0 远端请求）。
+      ${calTip}
     </p>
     <div class="field">
       <label>📋 快速粘贴 Claude 用量文字（可选，支持英文/中文及 41% · Resets 4h 格式）</label>
@@ -1432,9 +1484,10 @@ async function saveCalibrate(sid, clear) {
 
 function confirmResetSlot(sid) {
   const s = STATE.slots[sid];
+  const trashLabel = (STATE && STATE.platform === "windows") ? "本地备份目录" : "废纸篓";
   showModal(`
     <h2>⚠️ 重置【${escapeHtml(s.name)}】为全新空白？</h2>
-    <p class="info-desc" style="margin:10px 0;">仅清空该槽位的登录态、Cookie 与独立设备 ID（旧存档自动备份至废纸篓）；<strong>其他槽位、本地共享记忆和历史对话均完整保留</strong>。</p>
+    <p class="info-desc" style="margin:10px 0;">仅清空该槽位的登录态、Cookie 与独立设备 ID（旧存档自动备份至${trashLabel}）；<strong>其他槽位、本地共享记忆和历史对话均完整保留</strong>。</p>
     <div class="btn-row" style="justify-content:flex-end;">
       <button onclick="closeModal()">取消</button>
       <button class="btn-danger" onclick="doResetSlot('${sid}')">确认重置</button>
@@ -1447,7 +1500,7 @@ async function doResetSlot(sid) {
     const res = await api("/api/slot/reset", "POST", { slotId: sid });
     render(res.state);
     closeModal();
-    toast("✅ 槽位已重置（原存档已进废纸篓）");
+    toast((STATE && STATE.platform === "windows") ? "✅ 槽位已重置（原存档已备份至本地备份目录）" : "✅ 槽位已重置（原存档已进废纸篓）");
   } catch (e) { toast(e.message); }
 }
 

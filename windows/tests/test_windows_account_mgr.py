@@ -459,7 +459,125 @@ def test_4_fail_closed_and_rollback():
     assert g_still["gateState"] == "BLOCKED" and "9.9.9.9" in g_still["blockReason"]
     r_ok2 = srv.api_gate_unlock(auto_switch=False)
     assert r_ok2["ok"] is True
-    print("[PASS] Test 4: Busy guard, Chrome lock fail-closed, stubborn-Claude fail-closed, mid-swap rollback, IP/CN/IPv6 block, timeout auto-recovery")
+
+    # 4h. Regression (e939982): selector drift caught by _guard_monitor_step MUST fire notify_windows + increment
+    #     blockedEvents even though _guard_monitor_step preemptively locks REJECT before re-probing!
+    notified = []
+    orig_notify = srv.notify_windows
+    srv.notify_windows = lambda title, msg, **kw: notified.append((title, msg))
+    try:
+        lc, lpt, lqt = srv._guard_monitor_step("", 0.0, time.time())
+        assert srv.MOCK_CLASH_STATE["gate"] == "Claude-Chrome 保护出口"
+        before_events = srv.load_guard_persisted()["blockedEvents"]
+
+        # Simulate external/UI selector drift onto wrong node (203.0.113.10 instead of slot2's 198.51.100.20)
+        srv.MOCK_CLASH_STATE["selector"] = "Fixed-Node-A"
+        srv.MOCK_CLASH_STATE["ip"] = "203.0.113.10"
+        lc, lpt, lqt = srv._guard_monitor_step(lc, lpt, lqt)
+        assert srv.MOCK_CLASH_STATE["gate"] == "REJECT", "Drift must lock gate to REJECT"
+        assert srv.load_guard_persisted()["blockedEvents"] == before_events + 1, "blockedEvents must increment on drift"
+        assert len(notified) == 1 and "⛔" in notified[0][0] and "203.0.113.10" in notified[0][1], f"Missing drift alert: {notified}"
+
+        # Next tick while still drifted MUST NOT spam duplicate alerts
+        lc, lpt, lqt = srv._guard_monitor_step(lc, lpt, lqt)
+        assert len(notified) == 1, f"Unexpected duplicate alert: {notified}"
+
+        # Switching selector back to matching node auto-unlocks and sends recovery notification
+        srv.MOCK_CLASH_STATE["selector"] = "Fixed-Node-B"
+        srv.MOCK_CLASH_STATE["ip"] = "198.51.100.20"
+        lc, lpt, lqt = srv._guard_monitor_step(lc, lpt, lqt)
+        assert srv.MOCK_CLASH_STATE["gate"] == "Claude-Chrome 保护出口", "Returning to bound node should auto-unlock"
+        assert len(notified) == 2 and "✅" in notified[1][0] and "198.51.100.20" in notified[1][1], f"Missing recovery alert: {notified}"
+    finally:
+        srv.notify_windows = orig_notify
+
+    # 4i. Fail-Closed (351639b): syncChromeExt=True + inaccessible Chrome dir MUST abort before touching vault/Clash!
+    orig_can_access = srv._can_access_chrome_dir
+    srv._can_access_chrome_dir = lambda: False
+    try:
+        before_slot = srv.read_json_safe(srv.VAULT_META)["activeSlot"]
+        before_sel = srv.MOCK_CLASH_STATE["selector"]
+        try:
+            srv.api_switch_slot({"targetSlot": "slot1", "force": True, "syncChromeExt": True})
+            assert False, "Expected RuntimeError when Chrome dir inaccessible and syncChromeExt=True"
+        except RuntimeError as exc:
+            assert "Chrome 数据目录" in str(exc), str(exc)
+        assert srv.read_json_safe(srv.VAULT_META)["activeSlot"] == before_slot
+        assert srv.MOCK_CLASH_STATE["selector"] == before_sel
+    finally:
+        srv._can_access_chrome_dir = orig_can_access
+
+    # 4j. Fail-Closed (351639b): syncChromeExt=True + chrome.exe still alive after quit MUST abort before vault/Clash!
+    os.environ["CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING"] = "1"
+    orig_quit_chrome = srv.quit_chrome_cleanly
+    srv.quit_chrome_cleanly = lambda: False
+    try:
+        before_slot = srv.read_json_safe(srv.VAULT_META)["activeSlot"]
+        before_sel = srv.MOCK_CLASH_STATE["selector"]
+        try:
+            srv.api_switch_slot({"targetSlot": "slot1", "force": True, "syncChromeExt": True})
+            assert False, "Expected RuntimeError when chrome.exe still running after quit"
+        except RuntimeError as exc:
+            assert "chrome.exe 仍在运行" in str(exc), str(exc)
+        assert srv.read_json_safe(srv.VAULT_META)["activeSlot"] == before_slot
+        assert srv.MOCK_CLASH_STATE["selector"] == before_sel
+    finally:
+        srv.quit_chrome_cleanly = orig_quit_chrome
+        os.environ.pop("CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING", None)
+
+    # 4k. api_realign_chrome_slot Fail-Closed: rejects when Chrome running OR Network\Cookies locked!
+    os.environ["CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING"] = "1"
+    try:
+        try:
+            srv.api_realign_chrome_slot({"saveCurrentToSlot": "slot1", "restoreFromSlot": "slot2"})
+            assert False, "Expected RuntimeError while Chrome running"
+        except RuntimeError as exc:
+            assert "Chrome 仍在运行" in str(exc), str(exc)
+    finally:
+        os.environ.pop("CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING", None)
+
+    os.environ["CLAUDE_HOST_MGR_MOCK_COOKIE_LOCKED"] = "1"
+    try:
+        try:
+            srv.api_realign_chrome_slot({"saveCurrentToSlot": "slot1", "restoreFromSlot": "slot2"})
+            assert False, "Expected RuntimeError while Network\\Cookies locked"
+        except RuntimeError as exc:
+            assert "占用锁定" in str(exc), str(exc)
+    finally:
+        os.environ.pop("CLAUDE_HOST_MGR_MOCK_COOKIE_LOCKED", None)
+
+    # 4l. POST /api/chrome/realign: archives stale Chrome Claude cookies/ext into slot1 & restores slot2, preserving GitHub cookies!
+    prof_def = srv.CHROME_USER_DATA / "Default"
+    con = sqlite3.connect(str(prof_def / "Network/Cookies"))
+    with con:
+        con.execute("INSERT OR REPLACE INTO cookies (host_key, name, encrypted_value) VALUES ('.claude.ai', 'sessionKey', ?)", (b"STALE_WIN_S1",))
+        con.execute("INSERT OR REPLACE INTO cookies (host_key, name, encrypted_value) VALUES ('.github.com', 'gh_keep', ?)", (b"GH_STAY",))
+    con.close()
+    httpd_re = srv.ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+    port_re = httpd_re.server_address[1]
+    threading.Thread(target=httpd_re.serve_forever, daemon=True).start()
+    opener_re = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        req_re = urllib.request.Request(
+            f"http://127.0.0.1:{port_re}/api/chrome/realign",
+            data=json.dumps({"saveCurrentToSlot": "slot1", "restoreFromSlot": "slot2"}).encode("utf-8"),
+            headers={"X-App-Token": srv.APP_TOKEN, "Content-Type": "application/json"},
+            method="POST",
+        )
+        res_align = json.loads(opener_re.open(req_re, timeout=3).read())
+        assert res_align["ok"] is True and res_align["savedTo"] == "slot1" and res_align["restoredFrom"] == "slot2", res_align
+    finally:
+        httpd_re.shutdown()
+        httpd_re.server_close()
+
+    saved_s1_ck = srv.read_json_safe(srv.VAULT_ROOT / "slots/slot1/chrome_ext/Default/network-cookies.json")
+    assert saved_s1_ck and any(bytes.fromhex(r[2]["__b64__"]) == b"STALE_WIN_S1" for r in saved_s1_ck["rows"]), saved_s1_ck
+    con = sqlite3.connect(str(prof_def / "Network/Cookies"))
+    cur_rows = con.execute("SELECT host_key, name, encrypted_value FROM cookies").fetchall()
+    con.close()
+    assert any(h == ".github.com" and v == b"GH_STAY" for h, _, v in cur_rows), f"Non-Claude cookie lost: {cur_rows}"
+    assert not any(h == ".claude.ai" and v == b"STALE_WIN_S1" for h, _, v in cur_rows), f"Stale Claude cookie remained: {cur_rows}"
+    print("[PASS] Test 4: Busy guard, Chrome dir/quit/lock fail-closed, stubborn-Claude fail-closed, mid-swap rollback, IP/CN/IPv6 block, selector-drift alert, /api/chrome/realign, timeout auto-recovery")
 
 
 def test_5_quota_parser_and_edge_cases():

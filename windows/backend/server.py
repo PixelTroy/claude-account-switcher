@@ -506,20 +506,24 @@ def _can_open_exclusive(path: Path) -> bool:
     return True
 
 
-def notify_windows(title: str, message: str):
+def notify_windows(title: str, message: str, *, sound: str = ""):
     """Best-effort Windows Toast notification (non-blocking, silently skipped in mock mode)."""
     if IS_MOCK or os.environ.get("CLAUDE_HOST_MGR_NO_NOTIFY") == "1" or os.name != "nt":
         return
     t = (title or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "''")
     m = (message or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "''")
+    audio = sound or ("ms-winsoundevent:Notification.Reminder" if "⛔" in (title or "") else "ms-winsoundevent:Notification.Default")
+    a = audio.replace("'", "''")
+    # Use PowerShell's registered AppUserModelID so Windows 10/11 always delivers the Toast without Start Menu registration.
+    app_id = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
     ps = (
         "$ErrorActionPreference='SilentlyContinue';"
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
         "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
-        f"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument;"
-        f"$xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{t}</text><text id=\"2\">{m}</text></binding></visual></toast>');"
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument;"
+        f"$xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{t}</text><text id=\"2\">{m}</text></binding></visual><audio src=\"{a}\"/></toast>');"
         "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);"
-        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('ClaudeHostAccountManager').Show($toast)"
+        f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{app_id}').Show($toast)"
     )
     try:
         subprocess.Popen(
@@ -1208,7 +1212,15 @@ def probe_host_claude_egress(force: bool = False) -> dict:
     return dict(LAST_EGRESS_PROBE)
 
 
-def evaluate_host_gate(meta: dict, ipc: dict, probe: dict, clash_info: dict, *, allow_auto_unlock: bool = False) -> tuple:
+def evaluate_host_gate(
+    meta: dict,
+    ipc: dict,
+    probe: dict,
+    clash_info: dict,
+    *,
+    allow_auto_unlock: bool = False,
+    pre_blocked: bool = None,
+) -> tuple:
     """Enforce fail-closed Host Anthropic blocking whenever 7896 egress != active slot's boundIP."""
     persisted = load_guard_persisted()
     manual_lock = persisted["manualLock"]
@@ -1252,10 +1264,13 @@ def evaluate_host_gate(meta: dict, ipc: dict, probe: dict, clash_info: dict, *, 
         block_type = "mismatch"
 
     if mismatch:
-        was_blocked = (clash_info["gateState"] == "BLOCKED")
+        # Use pre_blocked when caller preemptively locked REJECT during selector-change re-probe,
+        # otherwise a freshly-triggered selector drift would look already-blocked and swallow notifications.
+        was_blocked = (clash_info["gateState"] == "BLOCKED") if pre_blocked is None else bool(pre_blocked)
         set_host_gate_reject(ipc)
-        if not was_blocked or persisted["lastBlockReason"] != mismatch:
-            if not was_blocked:
+        reason_changed = (persisted["lastBlockReason"] != mismatch)
+        if not was_blocked or reason_changed:
+            if not was_blocked or (block_type == "mismatch" and reason_changed):
                 blocked_events += 1
                 log_event(f"GATE_TRIPPED: {mismatch}")
                 notify_windows("⛔ 宿主机 Claude 门禁已自动拦截", f"{mismatch}，已阻断全部宿主机 Anthropic 请求！")
@@ -1265,11 +1280,15 @@ def evaluate_host_gate(meta: dict, ipc: dict, probe: dict, clash_info: dict, *, 
     should_auto_unlock = allow_auto_unlock or (persisted["lastBlockType"] == "timeout" and not manual_lock)
     if should_auto_unlock and clash_info["gateState"] == "BLOCKED":
         was_timeout_lock = (persisted["lastBlockType"] == "timeout")
+        was_mismatch_lock = (persisted["lastBlockType"] == "mismatch")
         set_host_gate_allow(ipc)
         save_guard_persisted(False, blocked_events, "", "")
         if was_timeout_lock:
             log_event(f"GATE_TIMEOUT_RECOVERED: {live_ip}")
             notify_windows("✅ 宿主机 Claude 门禁已自动恢复", f"7896 出口探针已恢复为 {live_ip}，已自动放行 Anthropic 通道")
+        elif was_mismatch_lock:
+            log_event(f"GATE_MISMATCH_RECOVERED: {live_ip}")
+            notify_windows("✅ 宿主机 Claude 门禁已自动恢复", f"已切回绑定出口 {live_ip}，已自动放行 Anthropic 通道")
         return "ALLOW", ""
     if clash_info["gateState"] == "BLOCKED":
         return "BLOCKED", persisted["lastBlockReason"] or "宿主机门禁处于拦截状态（点右上角 🔓 放行）"
@@ -1278,14 +1297,27 @@ def evaluate_host_gate(meta: dict, ipc: dict, probe: dict, clash_info: dict, *, 
     return clash_info["gateState"], ""
 
 
-def sync_guard_runtime(meta: dict = None, *, force_probe: bool = False, allow_auto_unlock: bool = False) -> dict:
+def sync_guard_runtime(
+    meta: dict = None,
+    *,
+    force_probe: bool = False,
+    allow_auto_unlock: bool = False,
+    pre_blocked: bool = None,
+) -> dict:
     with STATE_LOCK:
         if meta is None:
             meta = read_json_safe(VAULT_META)
         ipc = find_clash_ipc()
         clash_info = inspect_clash_host(ipc)
         probe = probe_host_claude_egress(force=force_probe)
-        gate_st, reason = evaluate_host_gate(meta, ipc, probe, clash_info, allow_auto_unlock=allow_auto_unlock)
+        gate_st, reason = evaluate_host_gate(
+            meta,
+            ipc,
+            probe,
+            clash_info,
+            allow_auto_unlock=allow_auto_unlock,
+            pre_blocked=pre_blocked,
+        )
         if clash_info.get("ok"):
             clash_info = inspect_clash_host(ipc)
         persisted = load_guard_persisted()
@@ -2511,6 +2543,17 @@ def quit_claude_desktop_cleanly() -> bool:
     return True
 
 
+def _can_access_chrome_dir() -> bool:
+    """Verify Chrome User Data directory is accessible (readable/listable) when present."""
+    if not CHROME_USER_DATA.exists():
+        return True
+    try:
+        list(CHROME_USER_DATA.iterdir())
+        return True
+    except OSError:
+        return False
+
+
 def _assert_chrome_cookies_unlocked():
     """Hard-verify every Chrome profile's Cookies SQLite DB is completely unlocked before mutation."""
     if not CHROME_USER_DATA.is_dir():
@@ -2536,8 +2579,11 @@ def quit_chrome_cleanly() -> bool:
     if IS_MOCK:
         if os.environ.get("CLAUDE_HOST_MGR_MOCK_STUBBORN_CHROME") == "1":
             raise RuntimeError("模拟 Chrome 拒绝退出，已中止切号（绝不带锁操作 SQLite）")
+        was_running = (os.environ.get("CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING") == "1")
+        if was_running:
+            os.environ.pop("CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING", None)
         _assert_chrome_cookies_unlocked()
-        return os.environ.get("CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING") == "1"
+        return was_running
 
     pids = get_chrome_pids()
     if not pids:
@@ -2684,11 +2730,17 @@ def inspect_chrome_claude_extension() -> dict:
         "permissionDenied": False,
         "warning": "",
     }
+    if CHROME_USER_DATA.exists() and not _can_access_chrome_dir():
+        info["permissionDenied"] = True
+        info["warning"] = "无法读取 Chrome 数据目录（权限不足或被安全软件拦截）；开启 Chrome 隔离时切号将被安全中止以防串号。"
+        return info
     try:
         if not CHROME_USER_DATA.is_dir():
             return info
         profiles = sorted(CHROME_USER_DATA.iterdir())
     except OSError:
+        info["permissionDenied"] = True
+        info["warning"] = "无法读取 Chrome 数据目录（权限不足或被安全软件拦截）；开启 Chrome 隔离时切号将被安全中止以防串号。"
         return info
 
     for prof in profiles:
@@ -3721,9 +3773,15 @@ def api_switch_slot(body: dict) -> dict:
                 return {"ok": False, "needsConfirm": True, "activeWork": busy_info, "steps": steps}
         steps.append({"step": "检查后台活跃代理", "ok": True, "detail": "无阻塞活跃写入（或已确认强制退出）"})
 
-        # Step 2: Chrome graceful exit & hard lock assertion when syncChromeExt=True
+        # Step 2: Chrome Fail-Closed guard — abort BEFORE mutating vault/Clash if Chrome dir is inaccessible,
+        # chrome.exe refuses to exit, or Network\Cookies remains locked!
         chrome_was_reopened = False
         if sync_chrome_ext:
+            if not _can_access_chrome_dir():
+                raise RuntimeError(
+                    "已开启「隔离 Chrome 插件/Cookie」，但无法访问 Chrome 数据目录（权限不足或被安全软件拦截）。"
+                    "为防旧号 Chrome 插件与 Cookie 在新出口 IP 串号，已中止本次切号！请检查目录权限，或明确关闭「隔离 Chrome 插件」开关后再切换。"
+                )
             if is_chrome_running() and not force:
                 return {
                     "ok": False,
@@ -3732,6 +3790,12 @@ def api_switch_slot(body: dict) -> dict:
                     "steps": steps,
                 }
             chrome_was_reopened = quit_chrome_cleanly()
+            if is_chrome_running():
+                raise RuntimeError(
+                    "检测到 chrome.exe 仍在运行未能完全退出（请检查系统托盘后台进程或手动关闭全部 Chrome 窗口后重试）。"
+                    "为防带锁损坏 Network\\Cookies 或旧号插件后台串线，已中止本次切号！"
+                )
+            _assert_chrome_cookies_unlocked()
             steps.append({
                 "step": "Chrome 优雅退出与文件解锁校验",
                 "ok": True,
@@ -3995,9 +4059,115 @@ def api_gate_unlock(auto_switch: bool = False) -> dict:
         return {"ok": ok, "msg": msg, "state": build_full_state(force_probe=False)}
 
 
+def api_realign_chrome_slot(body: dict) -> dict:
+    """Safely archive current Chrome Claude extension/IDB/Claude-domain cookies to saveCurrentToSlot
+    and restore restoreFromSlot (default activeSlot). Fail-closed: requires accessible Chrome dir,
+    0 running chrome.exe processes, and unlocked Network\\Cookies SQLite files.
+    """
+    with STATE_LOCK:
+        meta = read_json_safe(VAULT_META)
+        if not meta:
+            raise ValueError("配置仓尚未初始化")
+        slots = meta.get("slots") or {}
+        save_to = (body.get("saveCurrentToSlot") or "").strip()
+        restore_from = (body.get("restoreFromSlot") or meta.get("activeSlot") or "").strip()
+        if save_to and save_to not in slots:
+            raise ValueError(f"无效的归位目标槽位：{save_to}")
+        if restore_from not in slots:
+            raise ValueError(f"无效的恢复槽位：{restore_from}")
+        if save_to and save_to == restore_from:
+            raise ValueError("归位槽位与恢复槽位不能相同")
+        if not _can_access_chrome_dir():
+            raise RuntimeError(
+                "无法访问 Chrome 数据目录（权限不足或被安全软件拦截），已拒绝执行对齐；请检查目录权限后重试。"
+            )
+        if is_chrome_running():
+            raise RuntimeError("检测到 Chrome 仍在运行！请先完全退出全部 Google Chrome 窗口（含系统托盘后台 chrome.exe 进程），再点击对齐。")
+        _assert_chrome_cookies_unlocked()
+
+        VAULT_ROOT.mkdir(parents=True, exist_ok=True)
+        with _FileSwitchLock(LOCK_FILE):
+            if save_to:
+                save_dir = VAULT_ROOT / "slots" / save_to
+                save_dir.mkdir(parents=True, exist_ok=True)
+                save_chrome_claude_ext_state(save_dir)
+            restore_dir = VAULT_ROOT / "slots" / restore_from
+            has_saved_ext = (restore_dir / "chrome_ext").is_dir()
+            restore_chrome_claude_ext_state(restore_dir, is_fresh_slot=(not has_saved_ext))
+
+        _AUX_CACHE["chrome"] = (0.0, None)
+        log_event(f"CHROME_REALIGN: save_to={save_to or '(clear)'} restore_from={restore_from} restored_existing={has_saved_ext}")
+        save_label = slots[save_to]["name"] if save_to else ""
+        restore_label = slots[restore_from]["name"]
+        if save_to:
+            msg = (
+                f"已将原 Chrome 中的 Claude 插件与 Cookie 归位至【{save_label}】，"
+                + (f"并恢复【{restore_label}】专属数据到 Chrome" if has_saved_ext else f"并清空 Chrome 以迎接【{restore_label}】首次登录")
+            )
+        else:
+            msg = (
+                f"已将【{restore_label}】的 Chrome 插件与 Cookie 恢复到 Chrome"
+                if has_saved_ext
+                else f"已清理 Chrome 中旧 Claude 插件与 Cookie（【{restore_label}】可重新登录）"
+            )
+        return {
+            "ok": True,
+            "savedTo": save_to,
+            "restoredFrom": restore_from,
+            "restoredExisting": has_saved_ext,
+            "msg": msg,
+            "state": build_full_state(force_probe=False),
+        }
+
+
 # ============================================================================
 # Continuous Background Drift Guard + Quota Reset Alert Loop (2s / 45s)
 # ============================================================================
+
+def _guard_monitor_step(last_chain: str, last_probe_ts: float, last_quota_ts: float) -> tuple:
+    now = time.time()
+    with STATE_LOCK:
+        meta = read_json_safe(VAULT_META)
+        ipc = find_clash_ipc()
+        clash_info = inspect_clash_host(ipc)
+        cur_chain = clash_info.get("hostChain", "")
+        selector_changed = bool(last_chain and cur_chain and cur_chain != last_chain)
+        pre_blocked = (clash_info.get("gateState") == "BLOCKED")
+
+        if selector_changed and meta and clash_info.get("hasGate"):
+            # Fail-closed immediately when user/anything changes Claude-Chrome 保护出口 while we re-probe!
+            active_id = meta.get("activeSlot")
+            if (meta.get("slots") or {}).get(active_id, {}).get("boundIP"):
+                set_host_gate_reject(ipc)
+
+        need_probe = clash_info.get("ok") and (not last_probe_ts or selector_changed or (now - last_probe_ts >= 45.0))
+        if need_probe:
+            persisted = load_guard_persisted()
+            probe = probe_host_claude_egress(force=True)
+            # Guard against a single transient upstream congestion blip: retry once after 1.5s before tripping REJECT!
+            if not probe.get("ip") and not selector_changed and not IS_MOCK:
+                time.sleep(1.5)
+                probe = probe_host_claude_egress(force=True)
+            sync_guard_runtime(
+                meta,
+                force_probe=False,
+                allow_auto_unlock=(selector_changed and not persisted["manualLock"]),
+                pre_blocked=pre_blocked if selector_changed else None,
+            )
+            last_probe_ts = time.time()
+            last_chain = cur_chain
+        elif clash_info.get("ok"):
+            sync_guard_runtime(meta, force_probe=False, allow_auto_unlock=False)
+            if cur_chain:
+                last_chain = cur_chain
+
+        if meta and (now - last_quota_ts >= 25.0):
+            aid = meta["activeSlot"]
+            for sid in get_slot_ids(meta):
+                collect_slot_quota(sid, meta["slots"][sid], is_active=(sid == aid))
+            last_quota_ts = now
+    return last_chain, last_probe_ts, last_quota_ts
+
 
 def guard_monitor_loop():
     last_chain = ""
@@ -4005,43 +4175,9 @@ def guard_monitor_loop():
     last_quota_ts = 0.0
     while True:
         try:
-            now = time.time()
-            with STATE_LOCK:
-                meta = read_json_safe(VAULT_META)
-                ipc = find_clash_ipc()
-                clash_info = inspect_clash_host(ipc)
-                cur_chain = clash_info.get("hostChain", "")
-                selector_changed = bool(last_chain and cur_chain and cur_chain != last_chain)
-
-                if selector_changed and meta and clash_info.get("hasGate"):
-                    active_id = meta.get("activeSlot")
-                    if (meta.get("slots") or {}).get(active_id, {}).get("boundIP"):
-                        set_host_gate_reject(ipc)
-
-                need_probe = clash_info.get("ok") and (not last_probe_ts or selector_changed or (now - last_probe_ts >= 45.0))
-                if need_probe:
-                    persisted = load_guard_persisted()
-                    probe = probe_host_claude_egress(force=True)
-                    if not probe.get("ip") and not selector_changed and not IS_MOCK:
-                        time.sleep(1.5)
-                        probe = probe_host_claude_egress(force=True)
-                    sync_guard_runtime(
-                        meta,
-                        force_probe=False,
-                        allow_auto_unlock=(selector_changed and not persisted["manualLock"]),
-                    )
-                    last_probe_ts = time.time()
-                    last_chain = cur_chain
-                elif clash_info.get("ok"):
-                    sync_guard_runtime(meta, force_probe=False, allow_auto_unlock=False)
-                    if cur_chain:
-                        last_chain = cur_chain
-
-                if meta and (now - last_quota_ts >= 25.0):
-                    aid = meta["activeSlot"]
-                    for sid in get_slot_ids(meta):
-                        collect_slot_quota(sid, meta["slots"][sid], is_active=(sid == aid))
-                    last_quota_ts = now
+            last_chain, last_probe_ts, last_quota_ts = _guard_monitor_step(
+                last_chain, last_probe_ts, last_quota_ts
+            )
         except Exception as e:
             log_event(f"GUARD_LOOP_ERR: {type(e).__name__}: {e}")
         time.sleep(2.0)
@@ -4147,6 +4283,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, api_gate_lock())
             elif parsed.path == "/api/gate/unlock":
                 self._send_json(200, api_gate_unlock(auto_switch=bool(body.get("autoSwitch"))))
+            elif parsed.path == "/api/chrome/realign":
+                self._send_json(200, api_realign_chrome_slot(body))
             elif parsed.path == "/api/probe":
                 self._send_json(200, {"ok": True, "state": build_full_state(force_probe=True)})
             elif parsed.path == "/api/claude/launch":

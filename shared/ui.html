@@ -629,7 +629,9 @@ function renderCompactView(st) {
       alertEl.textContent = fw.summary || (isWin ? "⚠️ 请检查 Windows 防直连防火墙状态" : "⚠️ 请检查 LuLu 防火墙状态");
       alertEl.classList.remove("hidden");
     } else if (st.settings && st.settings.syncChromeExt && st.chromeExt && st.chromeExt.permissionDenied) {
-      alertEl.textContent = "⚠️ 已开启 Chrome 隔离但缺完全磁盘访问权限，切号将被拦截（点展开去授权）";
+      alertEl.textContent = isWin
+        ? "⚠️ 已开启 Chrome 隔离但无法访问 Chrome 数据目录，切号将被拦截（点展开查看）"
+        : "⚠️ 已开启 Chrome 隔离但缺完全磁盘访问权限，切号将被拦截（点展开去授权）";
       alertEl.classList.remove("hidden");
     }
   }
@@ -1349,6 +1351,7 @@ function openFullDiskAccessSettings() {
 
 function openChromeRealignModal() {
   if (!STATE || !STATE.initialized) return;
+  const isWin = (STATE.platform === "windows");
   const activeId = STATE.activeSlot;
   const activeName = (STATE.slots[activeId] && STATE.slots[activeId].name) || activeId;
   const otherSlots = getSlotOrder(STATE).filter(sid => sid !== activeId);
@@ -1356,11 +1359,14 @@ function openChromeRealignModal() {
     ...otherSlots.map(sid => `<option value="${escapeHtml(sid)}">归位保存到【${escapeHtml(STATE.slots[sid].name)}】</option>`),
     `<option value="">不保存（直接清空原 Chrome Claude Cookie/插件）</option>`
   ].join("");
+  const quitHint = isWin
+    ? "请先<strong>完全关闭全部 Google Chrome 窗口（含系统托盘后台进程）</strong>，再执行对齐（不会影响 Chrome 其他网站的登录态与书签）。"
+    : "请先按 <strong>Cmd + Q 完全退出 Google Chrome</strong>，再执行对齐（不会影响 Chrome 其他网站的登录态与书签）。";
   showModal(`
     <h2>🔁 对齐 Chrome Claude 插件与 Cookie</h2>
     <p class="info-desc" style="margin-bottom:10px;">
       适用于此前未开 Chrome 隔离或权限失效时切号后，Chrome 里仍留着旧账号登录态的场景。<br>
-      请先按 <strong>Cmd + Q 完全退出 Google Chrome</strong>，再执行对齐（不会影响 Chrome 其他网站的登录态与书签）。
+      ${quitHint}
     </p>
     <div class="field">
       <label>当前 Chrome 里留着的 Claude 插件/Cookie 属于哪个槽位？</label>

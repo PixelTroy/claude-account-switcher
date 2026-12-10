@@ -326,8 +326,23 @@ def _load_node_presets() -> list:
 
 
 NODE_PRESETS = _load_node_presets()
-PRESET_BY_IP = {p["ip"]: p for p in NODE_PRESETS if isinstance(p, dict) and p.get("ip")}
+PRESET_BY_IP = {}
+for _p in NODE_PRESETS:
+    if isinstance(_p, dict) and _p.get("ip") and _p["ip"] not in PRESET_BY_IP:
+        PRESET_BY_IP[_p["ip"]] = _p
 PRESET_BY_CLASH = {p["clashGroup"]: p for p in NODE_PRESETS if isinstance(p, dict) and p.get("clashGroup")}
+
+
+def _resolve_preset(ip: str, clash_group=None):
+    """Resolve preset by exact (clashGroup, ip) first so multiple routes sharing one IP stay distinct."""
+    cg = (clash_group or "").strip() if isinstance(clash_group, str) else ""
+    if cg:
+        by_cg = PRESET_BY_CLASH.get(cg)
+        if by_cg and (not ip or by_cg.get("ip") == ip):
+            return by_cg
+    if clash_group is None:
+        return PRESET_BY_IP.get(ip)
+    return None
 
 APP_TOKEN = os.environ.get("CLAUDE_HOST_MGR_TOKEN") or secrets.token_hex(24)
 _HERE = Path(__file__).resolve().parent
@@ -3628,8 +3643,8 @@ def api_init_vault(body: dict) -> dict:
         if not s1_ip or not s2_ip:
             raise ValueError("请为两个槽位都绑定固定出口 IP")
 
-        p1 = PRESET_BY_IP.get(s1_ip)
-        p2 = PRESET_BY_IP.get(s2_ip)
+        p1 = _resolve_preset(s1_ip, body.get("slot1ClashGroup") if "slot1ClashGroup" in body else None)
+        p2 = _resolve_preset(s2_ip, body.get("slot2ClashGroup") if "slot2ClashGroup" in body else None)
         live_acct = detect_live_account_uuid()
         live_org = detect_org_uuid_for_app_support(APP_SUPPORT, live_acct)
         trim_res = {}
@@ -4147,11 +4162,16 @@ class Handler(BaseHTTPRequestHandler):
                     new_ip = (body.get("boundIP") or "").strip()
                     if not new_ip:
                         raise ValueError("固定 IP 不能为空")
-                    p = PRESET_BY_IP.get(new_ip)
+                    req_cg = body.get("boundClashGroup") if "boundClashGroup" in body else None
+                    p = _resolve_preset(new_ip, req_cg)
                     meta["slots"][sid]["name"] = (body.get("name") or meta["slots"][sid]["name"]).strip()
                     meta["slots"][sid]["boundIP"] = new_ip
-                    meta["slots"][sid]["boundClashGroup"] = body.get("boundClashGroup") if "boundClashGroup" in body else (p["clashGroup"] if p else "")
-                    meta["slots"][sid]["boundLabel"] = body.get("boundLabel") or (p["label"] if p else f"自定义节点 ({new_ip})")
+                    meta["slots"][sid]["boundClashGroup"] = (
+                        (req_cg or "").strip() if req_cg is not None else (p["clashGroup"] if p else "")
+                    )
+                    meta["slots"][sid]["boundLabel"] = (
+                        (body.get("boundLabel") or "").strip() or (p["label"] if p else f"自定义节点 ({new_ip})")
+                    )
                     atomic_write_json(VAULT_META, meta)
                     self._send_json(200, {"ok": True, "state": build_full_state(force_probe=True)})
             elif parsed.path == "/api/slot/add":
@@ -4169,14 +4189,15 @@ class Handler(BaseHTTPRequestHandler):
                     while f"slot{idx}" in meta["slots"]:
                         idx += 1
                     sid = f"slot{idx}"
-                    p = PRESET_BY_IP.get(new_ip)
+                    req_cg = body.get("boundClashGroup") if "boundClashGroup" in body else None
+                    p = _resolve_preset(new_ip, req_cg)
                     meta["slots"][sid] = {
                         "name": (body.get("name") or f"账号{idx}").strip(),
                         "initialized": False,
                         "accountUuid": "",
                         "boundIP": new_ip,
-                        "boundClashGroup": body.get("boundClashGroup") or (p["clashGroup"] if p else ""),
-                        "boundLabel": body.get("boundLabel") or (p["label"] if p else f"自定义节点 ({new_ip})"),
+                        "boundClashGroup": (req_cg or "").strip() if req_cg is not None else (p["clashGroup"] if p else ""),
+                        "boundLabel": (body.get("boundLabel") or "").strip() or (p["label"] if p else f"自定义节点 ({new_ip})"),
                         "lastUsedAt": "",
                         "quotaSnapshot": {},
                         "manualQuota": {},

@@ -678,6 +678,62 @@ def test_10_windows_firewall_registry_parser():
     print("[PASS] Test 10: Windows Firewall Registry audit parser (ClaudeGuard-AntiDirect + Mihomo inbound)")
 
 
+def test_11_multi_route_same_ip_presets():
+    orig_presets = list(srv.NODE_PRESETS)
+    orig_by_ip = dict(srv.PRESET_BY_IP)
+    orig_by_clash = dict(srv.PRESET_BY_CLASH)
+    try:
+        dual = [
+            {"id": "us_relay", "ip": "198.51.100.10", "label": "US Relay [US/LAX]", "clashGroup": "US Relay", "paymentSafe": True},
+            {"id": "us_direct", "ip": "198.51.100.10", "label": "US Direct [US/LAX]", "clashGroup": "US Direct", "paymentSafe": True},
+        ]
+        srv.NODE_PRESETS[:] = dual
+        srv.PRESET_BY_IP.clear()
+        for p in dual:
+            if p["ip"] not in srv.PRESET_BY_IP:
+                srv.PRESET_BY_IP[p["ip"]] = p
+        srv.PRESET_BY_CLASH.clear()
+        srv.PRESET_BY_CLASH.update({p["clashGroup"]: p for p in dual})
+
+        # IP-only lookup defaults to first route (US Relay), while explicit clashGroup picks exact route
+        assert srv._resolve_preset("198.51.100.10", None)["clashGroup"] == "US Relay"
+        assert srv._resolve_preset("198.51.100.10", "US Direct")["clashGroup"] == "US Direct"
+        assert srv._resolve_preset("198.51.100.10", "") is None
+
+        # Verify HTTP /api/slot/update preserves explicit same-IP direct vs relay clashGroup
+        httpd = srv.ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            for cg, lbl in [("US Direct", "US Direct [US/LAX]"), ("US Relay", "US Relay [US/LAX]")]:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/slot/update",
+                    data=json.dumps({
+                        "slotId": "slot2",
+                        "name": "宿主机号2",
+                        "boundIP": "198.51.100.10",
+                        "boundClashGroup": cg,
+                        "boundLabel": lbl,
+                    }).encode("utf-8"),
+                    headers={"X-App-Token": srv.APP_TOKEN, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                res = json.loads(opener.open(req, timeout=3).read())
+                s2 = res["state"]["slots"]["slot2"]
+                assert res["ok"] is True and s2["boundIP"] == "198.51.100.10" and s2["boundClashGroup"] == cg and s2["boundLabel"] == lbl
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+    finally:
+        srv.NODE_PRESETS[:] = orig_presets
+        srv.PRESET_BY_IP.clear()
+        srv.PRESET_BY_IP.update(orig_by_ip)
+        srv.PRESET_BY_CLASH.clear()
+        srv.PRESET_BY_CLASH.update(orig_by_clash)
+    print("[PASS] Test 11: Multi-route same-IP presets (relay + direct share one IP, exact clashGroup preserved)")
+
+
 def main():
     try:
         proj_cwd = seed_realistic_windows_host_env()
@@ -691,7 +747,8 @@ def main():
         test_8_windows_named_pipe_http_parser()
         test_9_windows_file_lock_retry()
         test_10_windows_firewall_registry_parser()
-        print("\nALL 10 COMPREHENSIVE WINDOWS ISOLATED TEST SUITES PASSED 100%!")
+        test_11_multi_route_same_ip_presets()
+        print("\nALL 11 COMPREHENSIVE WINDOWS ISOLATED TEST SUITES PASSED 100%!")
     finally:
         shutil.rmtree(TMP_ROOT, ignore_errors=True)
 

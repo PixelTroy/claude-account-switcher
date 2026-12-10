@@ -745,22 +745,57 @@ function barClass(pct) {
   return "ok";
 }
 
-function fillPresetSelect(selId, presets, selectedIp = "") {
+function fillPresetSelect(selId, presets, selectedIp = "", selectedClashGroup = "") {
   const sel = document.getElementById(selId);
   sel.innerHTML = "";
-  let matched = false;
-  for (const p of presets) {
-    const opt = document.createElement("option");
-    opt.value = p.ip;
-    opt.textContent = `${p.ip} — ${p.label}`;
-    if (p.ip === selectedIp) { opt.selected = true; matched = true; }
-    sel.appendChild(opt);
+  const list = Array.isArray(presets) ? presets : [];
+  let matchIdx = -1;
+  if (selectedIp && selectedClashGroup) {
+    matchIdx = list.findIndex(p => p.ip === selectedIp && (p.clashGroup || "") === selectedClashGroup);
   }
+  if (matchIdx < 0 && selectedIp) {
+    matchIdx = list.findIndex(p => p.ip === selectedIp);
+  }
+  list.forEach((p, idx) => {
+    const opt = document.createElement("option");
+    opt.value = `preset:${idx}`;
+    opt.dataset.ip = p.ip || "";
+    opt.dataset.clashGroup = p.clashGroup || "";
+    opt.dataset.label = p.label || "";
+    opt.textContent = `${p.ip} — ${p.label}`;
+    if (idx === matchIdx) opt.selected = true;
+    sel.appendChild(opt);
+  });
   const cust = document.createElement("option");
   cust.value = "__custom__";
   cust.textContent = "自定义固定 IP...";
-  if (selectedIp && !matched) cust.selected = true;
+  if (selectedIp && matchIdx < 0) cust.selected = true;
   sel.appendChild(cust);
+}
+
+function getSelectedPresetIp(selId) {
+  const sel = document.getElementById(selId);
+  if (!sel) return "";
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt || opt.value === "__custom__") return "__custom__";
+  return opt.dataset.ip || "";
+}
+
+function readPresetSelection(selId, inputId) {
+  const sel = document.getElementById(selId);
+  const opt = sel && sel.options[sel.selectedIndex];
+  if (!opt || opt.value === "__custom__") {
+    return {
+      ip: (document.getElementById(inputId)?.value || "").trim(),
+      clashGroup: "",
+      label: "",
+    };
+  }
+  return {
+    ip: (opt.dataset.ip || "").trim(),
+    clashGroup: opt.dataset.clashGroup || "",
+    label: opt.dataset.label || "",
+  };
 }
 
 function onPresetChange(selId, inputId) {
@@ -973,21 +1008,24 @@ function render(st) {
     setupView.classList.remove("hidden");
     mainView.classList.add("hidden");
     const curIp = (st.egressProbe && st.egressProbe.ip) || (st.hostGuard && st.hostGuard.liveIP) || "";
-    const otherDefault = (st.presets.find(p => p.ip !== curIp) || st.presets[1] || st.presets[0]).ip;
+    const curSel = (st.clash && st.clash.hostSelector) || "";
+    const otherPreset = st.presets.find(p => p.ip !== curIp) || st.presets[1] || st.presets[0];
+    const otherDefault = otherPreset ? otherPreset.ip : "";
+    const otherClash = otherPreset ? (otherPreset.clashGroup || "") : "";
     const sel1 = document.getElementById("initPreset1");
     const sel2 = document.getElementById("initPreset2");
     if (!sel1.options.length) {
-      fillPresetSelect("initPreset1", st.presets, curIp || st.presets[0].ip);
-      fillPresetSelect("initPreset2", st.presets, otherDefault);
+      fillPresetSelect("initPreset1", st.presets, curIp || st.presets[0].ip, curSel);
+      fillPresetSelect("initPreset2", st.presets, otherDefault, otherClash);
       onPresetChange("initPreset1", "initCustomIp1");
       onPresetChange("initPreset2", "initCustomIp2");
     } else if (curIp) {
-      if (!initPreset1Touched && sel1.value !== curIp) {
-        fillPresetSelect("initPreset1", st.presets, curIp);
+      if (!initPreset1Touched && getSelectedPresetIp("initPreset1") !== curIp) {
+        fillPresetSelect("initPreset1", st.presets, curIp, curSel);
         onPresetChange("initPreset1", "initCustomIp1");
       }
-      if (!initPreset2Touched && sel2.value === curIp) {
-        fillPresetSelect("initPreset2", st.presets, otherDefault);
+      if (!initPreset2Touched && getSelectedPresetIp("initPreset2") === curIp) {
+        fillPresetSelect("initPreset2", st.presets, otherDefault, otherClash);
         onPresetChange("initPreset2", "initCustomIp2");
       }
     }
@@ -1156,19 +1194,19 @@ async function triggerProbe() {
 }
 
 async function submitInit() {
-  const getIp = (selId, inpId) => {
-    const v = document.getElementById(selId).value;
-    return v === "__custom__" ? document.getElementById(inpId).value.trim() : v;
-  };
-  const ip1 = getIp("initPreset1", "initCustomIp1");
-  const ip2 = getIp("initPreset2", "initCustomIp2");
-  if (!ip1 || !ip2) return toast("请填写两个槽位的固定 IP");
+  const s1 = readPresetSelection("initPreset1", "initCustomIp1");
+  const s2 = readPresetSelection("initPreset2", "initCustomIp2");
+  if (!s1.ip || !s2.ip) return toast("请填写两个槽位的固定 IP");
   try {
     const res = await api("/api/init", "POST", {
       slot1Name: document.getElementById("initName1").value.trim() || "宿主机号1",
-      slot1IP: ip1,
+      slot1IP: s1.ip,
+      slot1ClashGroup: s1.clashGroup,
+      slot1Label: s1.label,
       slot2Name: document.getElementById("initName2").value.trim() || "宿主机号2",
-      slot2IP: ip2,
+      slot2IP: s2.ip,
+      slot2ClashGroup: s2.clashGroup,
+      slot2Label: s2.label,
     });
     render(res.state);
     nativeAction("refreshMenuBar");
@@ -1367,17 +1405,18 @@ function openAddSlotModal() {
       <button class="btn-primary" onclick="submitAddSlot()">创建槽位</button>
     </div>
   `);
-  fillPresetSelect("addPreset", STATE.presets || [], avail ? avail.ip : "__custom__");
+  fillPresetSelect("addPreset", STATE.presets || [], avail ? avail.ip : "__custom__", avail ? (avail.clashGroup || "") : "");
   onPresetChange("addPreset", "addCustomIp");
 }
 
 async function submitAddSlot() {
-  const v = document.getElementById("addPreset").value;
-  const ip = v === "__custom__" ? document.getElementById("addCustomIp").value.trim() : v;
+  const pick = readPresetSelection("addPreset", "addCustomIp");
   try {
     const res = await api("/api/slot/add", "POST", {
       name: document.getElementById("addName").value.trim(),
-      boundIP: ip,
+      boundIP: pick.ip,
+      boundClashGroup: pick.clashGroup,
+      boundLabel: pick.label,
     });
     render(res.state);
     closeModal();
@@ -1397,18 +1436,19 @@ function openEditModal(sid) {
       <button class="btn-primary" onclick="saveSlotEdit('${sid}')">保存</button>
     </div>
   `);
-  fillPresetSelect("edPreset", STATE.presets, s.boundIP);
+  fillPresetSelect("edPreset", STATE.presets, s.boundIP, s.boundClashGroup || "");
   onPresetChange("edPreset", "edCustomIp");
 }
 
 async function saveSlotEdit(sid) {
-  const v = document.getElementById("edPreset").value;
-  const ip = v === "__custom__" ? document.getElementById("edCustomIp").value.trim() : v;
+  const pick = readPresetSelection("edPreset", "edCustomIp");
   try {
     const res = await api("/api/slot/update", "POST", {
       slotId: sid,
       name: document.getElementById("edName").value.trim(),
-      boundIP: ip,
+      boundIP: pick.ip,
+      boundClashGroup: pick.clashGroup,
+      boundLabel: pick.label,
     });
     render(res.state);
     closeModal();

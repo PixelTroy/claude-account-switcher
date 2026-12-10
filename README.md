@@ -12,12 +12,35 @@
 ## 与 `claude-network-guard` 的关系
 
 本仓库专注**多账号切换与监控逻辑**，与网络基座仓库 `claude-network-guard` 通过 4 项标准契约解耦：
-1. Clash 保护出口策略组：`Claude-Chrome 保护出口`（零 `DIRECT`）
-2. Clash 熔断门禁策略组：`宿主机 Claude 门禁`（`Claude-Chrome 保护出口` / `REJECT`）
-3. 本地只读出口探针监听：`127.0.0.1:7896`（SOCKS5，sub-rule `host-claude-egress`）
+1. Clash 统一保护出口策略组：`Claude-Chrome 保护出口`（零 `DIRECT`，宿主机默认海外流量与 DoH 统一收敛于此，并在 Clash Party 置顶为 **第 1 位**）
+2. Clash 熔断门禁策略组：`宿主机 Claude 门禁`（`Claude-Chrome 保护出口` / `REJECT`，在 Clash Party 固定为 **第 2 位**）
+3. 本地只读出口探针监听：`127.0.0.1:7896`（SOCKS5，sub-rule `host-claude-egress`，常态下与 `7890` 出口 IP 一致）
 4. 系统防直连审计锚点（macOS：`LuLu` + `/etc/hosts`；Windows：防火墙组 `ClaudeGuard-AntiDirect` + 系统代理 `127.0.0.1:7890` + `hosts`）
 
-> 请先按 `claude-network-guard` 配好目标机器的网络门禁与防直连保护，再部署本仓库。
+> 请先按 `claude-network-guard` 配好目标机器的网络门禁与防直连保护（并开启 Clash Party 的 **系统代理 + TUN 虚拟网卡 + MCP 服务**），再部署本仓库。
+
+---
+
+## 推荐日常用法（Clash Party + 账号管家 + 浏览器分工）
+
+这套标准工作流在 macOS 与 Windows 10/11 上完全一致，目标是**「日常操作最简单，同时把跨 IP 串号与直连泄漏风险压到最低」**：
+
+1. **单出口集中控制（不要再自己切代理）**
+   - 启用 `claude-network-guard` 覆写后，宿主机只保留一个统一海外总出口 **`Claude-Chrome 保护出口`**（Clash Party 第 1 位），紧跟 **`宿主机 Claude 门禁`**（第 2 位），不再有单独的「宿主机出口」；
+   - **原因**：避免宿主机默认出口和 Claude 出口选线不一致，导致 OAuth 登录回调、Claude Code 派生的 CLI/MCP 子进程或 DNS 解析串到别的 IP；
+   - **日常操作**：在 Clash Party 开启 **MCP 服务**，切号时只需在账号管家一键点击目标槽位，管家会自动锁门禁 → 退进程 → 换仓 → 切 `Claude-Chrome 保护出口` → `7896` 实测通过后解锁放行。
+
+2. **保持「系统代理 + 虚拟网卡（TUN）」双开（规则模式）**
+   - **为什么必须双开**：**系统代理（`127.0.0.1:7890`）** 配合防直连防火墙保证 Clash 崩溃时 Chrome/Claude 立刻断网（宁断不直连）；**TUN 虚拟网卡**兜底接管不走系统代理的 Claude Code CLI、子进程、系统 53 端口 DNS 与国内软件分流（详尽原理解释见 `claude-network-guard/docs/tun-and-dns.md`）。
+
+3. **浏览器分工（安全又省心）**
+   - **Google Chrome（Claude 专用，建议设为系统默认浏览器）**：专用于 Claude 网页版 / OAuth 授权与海外站点；切号时账号管家只隔离 Chrome 里的 Claude 插件、IndexedDB 与 Claude 域 Cookie，保留其他网页登录态与标签页；锁门禁期间 Chrome 访问非 Claude 网页不断网。
+   - **Firefox（日常纯直连自用浏览器）**：`claude-network-guard` 已在规则第 1 条内置 Firefox 100% 纯直连（`DIRECT`），建议用来逛国内网站、网银、办公后台、内网系统，完全不受代理切换影响；⚠️ **红线：严禁在 Firefox 中打开或登录 Claude**。
+
+4. **切号会话同步的边界（本地 Code 会话 vs 云端 Projects / Chats）**
+   - 默认 `syncSessionsOnSwitch: false`：切号后各账号槽位的会话列表彼此干净隔离，不互相污染；
+   - 如果你在账号管家手动点击 **「同步会话」**，它同步的是**本机 `</> Code` 本地会话**（同时具备本地 `local_*.json` 与 `~/.claude/projects/` 下对应 `.jsonl` 文件的记录），方便切到新号后回看历史代码对话；
+   - **云端 Claude Projects 与普通网页 Chats** 存储在 Anthropic 云端且严格按账号隔离，**无法也不会通过本地按钮跨号同步**；如需跨账号延续项目背景，建议把关键上下文沉淀在代码库文档或共享记忆目录 `~/.claude/projects/*/memory/` 中。
 
 ---
 

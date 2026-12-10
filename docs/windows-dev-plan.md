@@ -10,13 +10,14 @@
 
 目标 Windows 机器已提前部署了同款 Clash Party 与防直连基础环境（Phase 0 仍需只读复核，不要盲猜）：
 - **系统**：Windows 10 64 位（无 VM，纯宿主机模式）；
-- **代理客户端**：Clash Party v2.0.5，**系统代理（`127.0.0.1:7890`）+ 虚拟网卡（TUN）双开**，规则模式（Rule），已存在零 `DIRECT` 的 `Claude-Chrome 保护出口`；
+- **代理客户端**：Clash Party v2.0.5+，**系统代理（`127.0.0.1:7890`）+ 虚拟网卡（TUN）双开**，规则模式（Rule），并开启 Clash Party **MCP 服务**；
 - **原生防直连防火墙**：已安装规则组 `ClaudeGuard-AntiDirect`（Windows Defender Firewall 严格模式：仅允许 Chrome 与 Claude 连接 `127.0.0.0/8` + 局域网，封锁全部公网 IPv4 含 `198.18.0.0/16` 及公网 IPv6，并放行 `mihomo*.exe` 入站），配套计划任务 `ClaudeGuard-AntiDirect-AutoSync`；
-- **待补齐的网络基座能力**（通过 `claude-network-guard/clash/windows/host-claude-gate-override.js` 升级）：
-  1. `宿主机 Claude 门禁`（`['Claude-Chrome 保护出口', 'REJECT']`）；
-  2. Anthropic 域名/CIDR 与 Windows Claude 进程（MSIX + Squirrel + CLI）→ `宿主机 Claude 门禁`，Chrome 通用流量保留在 `Claude-Chrome 保护出口`；
-  3. 独立只读出口探针监听 `127.0.0.1:7896`（SOCKS5，sub-rule `host-claude-egress`）；
-  4. `dns.fake-ip-range: 198.18.128.1/17` + TLS Sniffer。
+- **统一网络基座能力**（通过最新版 `claude-network-guard/clash/windows/host-claude-gate-override.js` 一键补齐并统一）：
+  1. **宿主机统一单出口**：取消单独的 `宿主机出口`，全宿主机 `MATCH`、默认与 Anthropic DoH DNS、Chrome 全部收敛到 `Claude-Chrome 保护出口`（零 `DIRECT`，`proxy-groups` 与 `GLOBAL.proxies` 均置顶 **第 1 位**）；
+  2. **`宿主机 Claude 门禁`**（`['Claude-Chrome 保护出口', 'REJECT']`，固定 **第 2 位**）：Anthropic 域名/CIDR 与 Windows Claude 进程（MSIX + Squirrel + CLI）强制走门禁，Chrome 通用流量保留在 `Claude-Chrome 保护出口`；
+  3. **浏览器分工**：`firefox.exe` 置顶纯直连（`DIRECT`）供日常国内/办公自用（严禁打开 Claude），`chrome.exe` 专用于 Claude + 海外；
+  4. **独立只读出口探针监听 `127.0.0.1:7896`**（SOCKS5，sub-rule `host-claude-egress`），配合 `verify_proxy.ps1` 核验 `7890` 与 `7896` 出口 IP 一致且 IPv6 阻断；
+  5. **`dns.fake-ip-range: 198.18.128.1/17` + TLS Sniffer + 微信/腾讯会议公网 IPv6 阻断**。
 
 ---
 
@@ -29,7 +30,7 @@
    - 绝不向 `claude.ai` / `api.anthropic.com` 发任何后台探测、额度查询或心跳请求。
 3. **多槽位（2~6 个）、允许同 IP 或独立 IP、默认不导入旧会话**
    - 支持多个槽位绑定同一固定 IP（切同 IP 账号时仅关 Anthropic 连接，保留 Chrome 其他网页）；
-   - `syncSessionsOnSwitch` 默认 **`false`**（各槽位会话列表彼此独立；共享 `%USERPROFILE%\.claude\projects\` 记忆与可选手动同步按钮）；
+   - `syncSessionsOnSwitch` 默认 **`false`**（各槽位会话列表彼此独立；共享 `%USERPROFILE%\.claude\projects\` 记忆与可选手动同步按钮；注意手动同步仅覆盖有本地 `.jsonl` 的 `</> Code` 本地会话，云端 Projects / 普通 Chats 仍严格按账号隔离）；
    - 节点预设从 `%USERPROFILE%\.claude-account-vault\presets.json` 或 `shared/presets.local.json` 读取（不将私人 IP 写死进 Git）。
 4. **Chrome 同机多号防漏（保留其他网站与标签页）**
    - 隔离 Chrome Claude 官方插件（ID: `fcoeoabgfenejglbffodgkkbkcdhcgfn`）5 个存储目录、Claude 域 IndexedDB，以及 `Network\Cookies` 中仅属于 Anthropic/Claude 域名的行。

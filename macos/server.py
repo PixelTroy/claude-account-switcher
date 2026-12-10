@@ -266,13 +266,15 @@ def read_json_safe(path: Path, default=None):
         return default
 
 
-def notify_macos(title: str, message: str):
+def notify_macos(title: str, message: str, *, sound: str = ""):
     if IS_MOCK or os.environ.get("CLAUDE_HOST_MGR_NO_NOTIFY") == "1":
         return
-    t = title.replace('"', '\\"')
-    m = message.replace('"', '\\"')
+    t = title.replace("\\", "\\\\").replace('"', '\\"')
+    m = message.replace("\\", "\\\\").replace('"', '\\"')
+    snd = sound or ("Basso" if "⛔" in title else "Glass")
+    s = snd.replace("\\", "\\\\").replace('"', '\\"')
     subprocess.run(
-        ["/usr/bin/osascript", "-e", f'display notification "{m}" with title "{t}"'],
+        ["/usr/bin/osascript", "-e", f'display notification "{m}" with title "{t}" sound name "{s}"'],
         capture_output=True,
     )
 
@@ -649,7 +651,15 @@ def probe_host_claude_egress(force: bool = False) -> dict:
     return dict(LAST_EGRESS_PROBE)
 
 
-def evaluate_host_gate(meta: dict, sock: Path, probe: dict, clash_info: dict, *, allow_auto_unlock: bool = False) -> tuple:
+def evaluate_host_gate(
+    meta: dict,
+    sock: Path,
+    probe: dict,
+    clash_info: dict,
+    *,
+    allow_auto_unlock: bool = False,
+    pre_blocked: bool = None,
+) -> tuple:
     """Enforce fail-closed Host Anthropic blocking whenever 7896 egress != active slot's boundIP."""
     persisted = load_guard_persisted()
     manual_lock = persisted["manualLock"]
@@ -693,10 +703,13 @@ def evaluate_host_gate(meta: dict, sock: Path, probe: dict, clash_info: dict, *,
         block_type = "mismatch"
 
     if mismatch:
-        was_blocked = (clash_info["gateState"] == "BLOCKED")
+        # Use pre_blocked when caller preemptively locked REJECT during selector-change re-probe,
+        # otherwise a freshly-triggered selector drift would look already-blocked and swallow notifications.
+        was_blocked = (clash_info["gateState"] == "BLOCKED") if pre_blocked is None else bool(pre_blocked)
         set_host_gate_reject(sock)
-        if not was_blocked or persisted["lastBlockReason"] != mismatch:
-            if not was_blocked:
+        reason_changed = (persisted["lastBlockReason"] != mismatch)
+        if not was_blocked or reason_changed:
+            if not was_blocked or (block_type == "mismatch" and reason_changed):
                 blocked_events += 1
                 notify_macos("⛔ 宿主机 Claude 门禁已自动拦截", f"{mismatch}，已阻断全部宿主机 Anthropic 请求！")
             save_guard_persisted(manual_lock, blocked_events, block_type, mismatch)
@@ -706,10 +719,13 @@ def evaluate_host_gate(meta: dict, sock: Path, probe: dict, clash_info: dict, *,
     should_auto_unlock = allow_auto_unlock or (persisted["lastBlockType"] == "timeout" and not manual_lock)
     if should_auto_unlock and clash_info["gateState"] == "BLOCKED":
         was_timeout_lock = (persisted["lastBlockType"] == "timeout")
+        was_mismatch_lock = (persisted["lastBlockType"] == "mismatch")
         set_host_gate_allow(sock)
         save_guard_persisted(False, blocked_events, "", "")
         if was_timeout_lock:
             notify_macos("✅ 宿主机 Claude 门禁已自动恢复", f"7896 出口探针已恢复为 {live_ip}，已自动放行 Anthropic 通道")
+        elif was_mismatch_lock:
+            notify_macos("✅ 宿主机 Claude 门禁已自动恢复", f"已切回绑定出口 {live_ip}，已自动放行 Anthropic 通道")
         return "ALLOW", ""
     if clash_info["gateState"] == "BLOCKED":
         return "BLOCKED", persisted["lastBlockReason"] or "宿主机门禁处于拦截状态（点右上角 🔓 放行）"
@@ -718,14 +734,27 @@ def evaluate_host_gate(meta: dict, sock: Path, probe: dict, clash_info: dict, *,
     return clash_info["gateState"], ""
 
 
-def sync_guard_runtime(meta: dict = None, *, force_probe: bool = False, allow_auto_unlock: bool = False) -> dict:
+def sync_guard_runtime(
+    meta: dict = None,
+    *,
+    force_probe: bool = False,
+    allow_auto_unlock: bool = False,
+    pre_blocked: bool = None,
+) -> dict:
     with STATE_LOCK:
         if meta is None:
             meta = read_json_safe(VAULT_META)
         sock = find_clash_socket()
         clash_info = inspect_clash_host(sock)
         probe = probe_host_claude_egress(force=force_probe)
-        gate_st, reason = evaluate_host_gate(meta, sock, probe, clash_info, allow_auto_unlock=allow_auto_unlock)
+        gate_st, reason = evaluate_host_gate(
+            meta,
+            sock,
+            probe,
+            clash_info,
+            allow_auto_unlock=allow_auto_unlock,
+            pre_blocked=pre_blocked,
+        )
         # Re-read clash gate state after possible enforce
         if clash_info.get("ok"):
             clash_info = inspect_clash_host(sock)
@@ -3236,51 +3265,60 @@ def api_gate_unlock(auto_switch: bool = False) -> dict:
 # Continuous Background Drift Guard + Quota Reset Alert Loop
 # ============================================================================
 
+def _guard_monitor_step(last_chain: str, last_probe_ts: float, last_quota_ts: float) -> tuple:
+    now = time.time()
+    with STATE_LOCK:
+        meta = read_json_safe(VAULT_META)
+        sock = find_clash_socket()
+        clash_info = inspect_clash_host(sock)
+        cur_chain = clash_info.get("hostChain", "")
+        selector_changed = bool(last_chain and cur_chain and cur_chain != last_chain)
+        pre_blocked = (clash_info.get("gateState") == "BLOCKED")
+
+        if selector_changed and meta and clash_info.get("hasGate"):
+            # Fail-closed immediately when user/anything changes Claude-Chrome 保护出口 while we re-probe!
+            active_id = meta.get("activeSlot")
+            if (meta.get("slots") or {}).get(active_id, {}).get("boundIP"):
+                set_host_gate_reject(sock)
+
+        need_probe = clash_info.get("ok") and (not last_probe_ts or selector_changed or (now - last_probe_ts >= 45.0))
+        if need_probe:
+            persisted = load_guard_persisted()
+            probe = probe_host_claude_egress(force=True)
+            # Guard against a single transient upstream congestion blip: retry once after 1.5s before tripping REJECT!
+            if not probe.get("ip") and not selector_changed and not IS_MOCK:
+                time.sleep(1.5)
+                probe = probe_host_claude_egress(force=True)
+            sync_guard_runtime(
+                meta,
+                force_probe=False,
+                allow_auto_unlock=(selector_changed and not persisted["manualLock"]),
+                pre_blocked=pre_blocked if selector_changed else None,
+            )
+            last_probe_ts = time.time()
+            last_chain = cur_chain
+        elif clash_info.get("ok"):
+            sync_guard_runtime(meta, force_probe=False, allow_auto_unlock=False)
+            if cur_chain:
+                last_chain = cur_chain
+
+        if meta and (now - last_quota_ts >= 25.0):
+            aid = meta["activeSlot"]
+            for sid in get_slot_ids(meta):
+                collect_slot_quota(sid, meta["slots"][sid], is_active=(sid == aid))
+            last_quota_ts = now
+    return last_chain, last_probe_ts, last_quota_ts
+
+
 def guard_monitor_loop():
     last_chain = ""
     last_probe_ts = 0.0
     last_quota_ts = 0.0
     while True:
         try:
-            now = time.time()
-            with STATE_LOCK:
-                meta = read_json_safe(VAULT_META)
-                sock = find_clash_socket()
-                clash_info = inspect_clash_host(sock)
-                cur_chain = clash_info.get("hostChain", "")
-                selector_changed = bool(last_chain and cur_chain and cur_chain != last_chain)
-
-                if selector_changed and meta and clash_info.get("hasGate"):
-                    # Fail-closed immediately when user/anything changes Claude-Chrome 保护出口 while we re-probe!
-                    active_id = meta.get("activeSlot")
-                    if (meta.get("slots") or {}).get(active_id, {}).get("boundIP"):
-                        set_host_gate_reject(sock)
-
-                need_probe = clash_info.get("ok") and (not last_probe_ts or selector_changed or (now - last_probe_ts >= 45.0))
-                if need_probe:
-                    persisted = load_guard_persisted()
-                    probe = probe_host_claude_egress(force=True)
-                    # Guard against a single transient upstream congestion blip: retry once after 1.5s before tripping REJECT!
-                    if not probe.get("ip") and not selector_changed and not IS_MOCK:
-                        time.sleep(1.5)
-                        probe = probe_host_claude_egress(force=True)
-                    sync_guard_runtime(
-                        meta,
-                        force_probe=False,
-                        allow_auto_unlock=(selector_changed and not persisted["manualLock"]),
-                    )
-                    last_probe_ts = time.time()
-                    last_chain = cur_chain
-                elif clash_info.get("ok"):
-                    sync_guard_runtime(meta, force_probe=False, allow_auto_unlock=False)
-                    if cur_chain:
-                        last_chain = cur_chain
-
-                if meta and (now - last_quota_ts >= 25.0):
-                    aid = meta["activeSlot"]
-                    for sid in get_slot_ids(meta):
-                        collect_slot_quota(sid, meta["slots"][sid], is_active=(sid == aid))
-                    last_quota_ts = now
+            last_chain, last_probe_ts, last_quota_ts = _guard_monitor_step(
+                last_chain, last_probe_ts, last_quota_ts
+            )
         except Exception:
             pass
         time.sleep(2.0)

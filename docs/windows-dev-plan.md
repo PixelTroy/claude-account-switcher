@@ -113,7 +113,7 @@
 
 ## 5. 后台守护、离线额度引擎与托盘外壳选型
 
-- **后台防漂移线程**：与 `macos/server.py` `guard_monitor_loop` 保持完全一致（2s 链路变化即刻锁 `REJECT` + 45s 实测 `7896` + 瞬时超时 1.5s 重试 + `lastBlockType == "timeout"` 恢复自动解锁 + Windows Toast 通知）；HTTP 写入静默捕获 `BrokenPipeError`/`ConnectionResetError`/`ConnectionAbortedError`，切号关键日志写入 `%LOCALAPPDATA%\ClaudeHostAccountManager\server.log`。
+- **后台防漂移线程**：与 `macos/server.py` `guard_monitor_loop` / `_guard_monitor_step` 保持完全一致（2s 链路变化即刻锁 `REJECT` + 45s 实测 `7896` + 瞬时超时 1.5s 重试 + `lastBlockType == "timeout"` 恢复自动解锁 + Windows Toast 通知）；**关键避坑**：链路变化抢先锁 `REJECT` 之前必须先记录 `pre_blocked` 原状态并透传给 `evaluate_host_gate`，否则实测确认 IP 不符时会误判为「本来就锁着」而吞掉 Toast 告警与拦截计数！HTTP 写入静默捕获 `BrokenPipeError`/`ConnectionResetError`/`ConnectionAbortedError`，切号关键日志写入 `%LOCALAPPDATA%\ClaudeHostAccountManager\server.log`。
 - **纯本地 4 层额度引擎**：直接复用 `macos/server.py` 中的纯 Python Blink IndexedDB Snappy + LevelDB（`.ldb` + `.log`）解码器、`plan-usage-history.json`、会话 5h 限额覆盖、以及本地粘贴/手动校准（保留 `5h <= 5h30m` 上限与过期条目 `mtime` 封顶）。
 - **Windows 原生托盘外壳（直接托管 `shared/ui.html` 三视图）**：
   - **首选**：**C# (.NET 8) WinForms + WebView2**（Windows 10/11 原生组件，`NotifyIcon` 托盘 + 任务栏上方精简弹窗 + 置顶浮窗 + 完整大窗 + 原生 Toast，且模态确认框打开期间锁定精简弹窗不因失焦收起；二期可无依赖扩展 `System.Windows.Automation` 画面读取）。

@@ -428,7 +428,38 @@ def test_4_fail_closed_and_rollback():
     assert g_still["gateState"] == "BLOCKED" and "9.9.9.9" in g_still["blockReason"], g_still
     r_ok2 = srv.api_gate_unlock(auto_switch=False)
     assert r_ok2["ok"] is True and srv.MOCK_CLASH_STATE["gate"] == "Claude-Chrome 保护出口"
-    print("✅ Test 4 passed: Busy guard, stubborn-process fail-closed, mid-swap rollback, IP/CN/IPv6 drift blocking, timeout auto-recovery")
+
+    # 4h. Regression: selector drift caught by _guard_monitor_step MUST fire notify_macos + increment blockedEvents
+    #     even though _guard_monitor_step preemptively sets REJECT before re-probing!
+    notified = []
+    orig_notify = srv.notify_macos
+    srv.notify_macos = lambda title, msg, **kw: notified.append((title, msg))
+    try:
+        lc, lpt, lqt = srv._guard_monitor_step("", 0.0, time.time())
+        assert srv.MOCK_CLASH_STATE["gate"] == "Claude-Chrome 保护出口"
+        before_events = srv.load_guard_persisted()["blockedEvents"]
+
+        # Simulate external/UI selector drift onto wrong node (203.0.113.10 instead of slot2's 198.51.100.20)
+        srv.MOCK_CLASH_STATE["selector"] = "Fixed-Node-A"
+        srv.MOCK_CLASH_STATE["ip"] = "203.0.113.10"
+        lc, lpt, lqt = srv._guard_monitor_step(lc, lpt, lqt)
+        assert srv.MOCK_CLASH_STATE["gate"] == "REJECT", "Drift must lock gate to REJECT"
+        assert srv.load_guard_persisted()["blockedEvents"] == before_events + 1, "blockedEvents must increment on drift"
+        assert len(notified) == 1 and "⛔" in notified[0][0] and "203.0.113.10" in notified[0][1], f"Missing drift alert: {notified}"
+
+        # Next tick while still drifted MUST NOT spam duplicate alerts
+        lc, lpt, lqt = srv._guard_monitor_step(lc, lpt, lqt)
+        assert len(notified) == 1, f"Unexpected duplicate alert: {notified}"
+
+        # Switching selector back to matching node auto-unlocks and sends recovery notification
+        srv.MOCK_CLASH_STATE["selector"] = "Fixed-Node-B"
+        srv.MOCK_CLASH_STATE["ip"] = "198.51.100.20"
+        lc, lpt, lqt = srv._guard_monitor_step(lc, lpt, lqt)
+        assert srv.MOCK_CLASH_STATE["gate"] == "Claude-Chrome 保护出口", "Returning to bound node should auto-unlock"
+        assert len(notified) == 2 and "✅" in notified[1][0] and "198.51.100.20" in notified[1][1], f"Missing recovery alert: {notified}"
+    finally:
+        srv.notify_macos = orig_notify
+    print("✅ Test 4 passed: Busy guard, stubborn-process fail-closed, mid-swap rollback, IP/CN/IPv6 drift blocking, selector-drift notification, timeout auto-recovery")
 
 
 def test_5_quota_parser_and_edge_cases():

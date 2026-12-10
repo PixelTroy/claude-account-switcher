@@ -2982,15 +2982,15 @@ def api_switch_slot(body: dict) -> dict:
                 return {"ok": False, "needsConfirm": True, "activeWork": busy_info, "steps": steps}
         steps.append({"step": "检查后台活跃代理", "ok": True, "detail": "无阻塞活跃写入（或已确认强制退出）"})
 
-        # Step 2: Chrome leak guard — close ONLY claude.ai / anthropic.com tabs across ALL windows
-        tab_res = close_chrome_claude_tabs()
+        # Step 2: Chrome leak guard — Fail-Closed if syncChromeExt is enabled without FDA or Chrome refuses to quit!
         chrome_was_reopened = False
-        chrome_tcc_skipped = False
-        effective_sync_chrome_ext = sync_chrome_ext
         if sync_chrome_ext and not _can_access_chrome_dir():
-            effective_sync_chrome_ext = False
-            chrome_tcc_skipped = True
-        if effective_sync_chrome_ext and is_chrome_running():
+            raise RuntimeError(
+                "已开启「隔离 Chrome 插件/Cookie」，但 macOS 拦截了读取 Chrome 数据目录（完全磁盘访问权限未就绪，重打包后需移除旧条目并重新勾选）。"
+                "为防旧号 Chrome 插件与 Cookie 在新出口 IP 串号，已中止本次切号！请先完成授权并重启管家，或明确关闭「隔离 Chrome 插件」开关后再切换。"
+            )
+        tab_res = close_chrome_claude_tabs()
+        if sync_chrome_ext and is_chrome_running():
             if not force:
                 return {
                     "ok": False,
@@ -2999,13 +2999,17 @@ def api_switch_slot(body: dict) -> dict:
                     "steps": steps,
                 }
             chrome_was_reopened = quit_chrome_cleanly()
+            if is_chrome_running():
+                raise RuntimeError(
+                    "Chrome 未能自动退出（请检查系统设置 → 隐私与安全性 → 自动化中是否允许管家控制 Google Chrome，或先手动 Cmd+Q 退出 Chrome 再重试）。"
+                    "为防带锁损坏 Cookies 或旧号插件后台串线，已中止本次切号！"
+                )
         steps.append({
             "step": "Chrome 防漏处理",
             "ok": True,
             "detail": (
                 f"已关闭 {tab_res['closedTabs']} 个 Claude 标签页（其他网页完整保留）"
-                + ("；已暂停 Chrome 以隔离 Claude 插件" if chrome_was_reopened else "")
-                + ("；注意：macOS 拦截了读写 Chrome 数据目录，已跳过插件/Cookie 文件隔离（如需启用请在「完全磁盘访问权限」勾选管家）" if chrome_tcc_skipped else "")
+                + ("；已暂停 Chrome 以隔离 Claude 插件与 Cookie" if chrome_was_reopened else "")
             ),
         })
 
@@ -3062,9 +3066,9 @@ def api_switch_slot(body: dict) -> dict:
             atomic_write_json(TX_FILE, {"state": "swapping", "from": cur_slot, "to": target_slot, "at": time.time()})
             saved_src = False
             try:
-                save_active_slot_to_disk(src_dir, include_chrome_ext=effective_sync_chrome_ext)
+                save_active_slot_to_disk(src_dir, include_chrome_ext=sync_chrome_ext)
                 saved_src = True
-                restore_slot_from_disk(dst_dir, is_fresh_slot=is_fresh, include_chrome_ext=effective_sync_chrome_ext)
+                restore_slot_from_disk(dst_dir, is_fresh_slot=is_fresh, include_chrome_ext=sync_chrome_ext)
                 meta["activeSlot"] = target_slot
                 dst_acct = detect_live_account_uuid()
                 if dst_acct:
@@ -3083,7 +3087,7 @@ def api_switch_slot(body: dict) -> dict:
                                 back = dst_app / item.name
                                 if not back.exists():
                                     shutil.move(str(item), str(back))
-                    restore_slot_from_disk(src_dir, is_fresh_slot=False, include_chrome_ext=effective_sync_chrome_ext)
+                    restore_slot_from_disk(src_dir, is_fresh_slot=False, include_chrome_ext=sync_chrome_ext)
                     meta["activeSlot"] = cur_slot
                     atomic_write_json(VAULT_META, meta)
                     if TX_FILE.exists():
@@ -3215,6 +3219,68 @@ def api_safe_launch_claude() -> dict:
         set_host_gate_allow(sock)
         launch_claude_desktop()
         return {"ok": True, "blocked": False, "msg": f"7896 核验通过（{probe['ip']}），已放行并打开 Claude Desktop", "state": build_full_state(force_probe=False)}
+
+
+def api_realign_chrome_slot(body: dict) -> dict:
+    """Safely archive current Chrome Claude extension/cookies to saveToSlot and restore active/restoreFromSlot.
+    Requires Full Disk Access and 0 running Chrome processes so Cookies SQLite is never touched under lock.
+    """
+    with STATE_LOCK:
+        meta = read_json_safe(VAULT_META)
+        if not meta:
+            raise ValueError("配置仓尚未初始化")
+        slots = meta.get("slots") or {}
+        save_to = (body.get("saveCurrentToSlot") or "").strip()
+        restore_from = (body.get("restoreFromSlot") or meta.get("activeSlot") or "").strip()
+        if save_to and save_to not in slots:
+            raise ValueError(f"无效的归位目标槽位：{save_to}")
+        if restore_from not in slots:
+            raise ValueError(f"无效的恢复槽位：{restore_from}")
+        if save_to and save_to == restore_from:
+            raise ValueError("归位槽位与恢复槽位不能相同")
+        if not _can_access_chrome_dir():
+            raise RuntimeError(
+                "macOS 拦截了读取 Chrome 数据目录：请先在系统设置 → 隐私与安全性 → 完全磁盘访问权限中移除旧条目并重新添加「宿主机 Claude 账号管家」，重启管家后再执行对齐。"
+            )
+        if is_chrome_running():
+            raise RuntimeError("检测到 Chrome 仍在运行！请先按 Cmd+Q 完全退出 Google Chrome，再点击对齐。")
+
+        VAULT_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with LOCK_FILE.open("a") as lf:
+            try:
+                fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("另一个切换/对齐操作正在进行中")
+            if save_to:
+                save_dir = VAULT_ROOT / "slots" / save_to
+                save_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                save_chrome_claude_ext_state(save_dir)
+            restore_dir = VAULT_ROOT / "slots" / restore_from
+            has_saved_ext = (restore_dir / "chrome_ext").is_dir()
+            restore_chrome_claude_ext_state(restore_dir, is_fresh_slot=(not has_saved_ext))
+
+        _AUX_CACHE["chrome"] = (0.0, None)
+        save_label = slots[save_to]["name"] if save_to else ""
+        restore_label = slots[restore_from]["name"]
+        if save_to:
+            msg = (
+                f"已将原 Chrome 中的 Claude 插件与 Cookie 归位至【{save_label}】，"
+                + (f"并恢复【{restore_label}】专属数据到 Chrome" if has_saved_ext else f"并清空 Chrome 以迎接【{restore_label}】首次登录")
+            )
+        else:
+            msg = (
+                f"已将【{restore_label}】的 Chrome 插件与 Cookie 恢复到 Chrome"
+                if has_saved_ext
+                else f"已清理 Chrome 中旧 Claude 插件与 Cookie（【{restore_label}】可重新登录）"
+            )
+        return {
+            "ok": True,
+            "savedTo": save_to,
+            "restoredFrom": restore_from,
+            "restoredExisting": has_saved_ext,
+            "msg": msg,
+            "state": build_full_state(force_probe=False),
+        }
 
 
 def api_gate_lock() -> dict:
@@ -3415,6 +3481,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, api_gate_lock())
             elif parsed.path == "/api/gate/unlock":
                 self._send_json(200, api_gate_unlock(auto_switch=bool(body.get("autoSwitch"))))
+            elif parsed.path == "/api/chrome/realign":
+                self._send_json(200, api_realign_chrome_slot(body))
             elif parsed.path == "/api/probe":
                 self._send_json(200, {"ok": True, "state": build_full_state(force_probe=True)})
             elif parsed.path == "/api/claude/launch":

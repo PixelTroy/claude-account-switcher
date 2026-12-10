@@ -378,6 +378,9 @@
         <div id="chromeFdaBtnWrap" class="hidden" style="margin-top:6px;">
           <button onclick="openFullDiskAccessSettings()">🔓 打开「完全磁盘访问权限」设置</button>
         </div>
+        <div id="chromeRealignBtnWrap" class="hidden" style="margin-top:6px;">
+          <button class="btn-subtle" onclick="openChromeRealignModal()">🔁 手动对齐 Chrome 槽位数据</button>
+        </div>
         <label class="toggle-line">
           <input type="checkbox" id="chkSyncChromeExt" onchange="toggleSyncChromeExt(this.checked)">
           <span>切号时同时按槽位隔离 Chrome Claude 插件与 Claude Cookie（会优雅重启 Chrome，保留其他网站）</span>
@@ -614,6 +617,9 @@ function renderCompactView(st) {
     gBtn.title = "立即熔断拦截宿主机 Anthropic";
     if (fw.ok === false) {
       alertEl.textContent = fw.summary || "⚠️ 请检查 LuLu 防火墙状态";
+      alertEl.classList.remove("hidden");
+    } else if (st.settings && st.settings.syncChromeExt && st.chromeExt && st.chromeExt.permissionDenied) {
+      alertEl.textContent = "⚠️ 已开启 Chrome 隔离但缺完全磁盘访问权限，切号将被拦截（点展开去授权）";
       alertEl.classList.remove("hidden");
     }
   }
@@ -1038,12 +1044,26 @@ function render(st) {
     if (p.cookies > 0) tags.push(`Cookie ${p.cookies}条`);
     return `${p.profile}（${tags.join(" / ")}）`;
   });
-  document.getElementById("chromeProfilesLine").textContent = ce.permissionDenied
-    ? (ce.warning || "macOS 系统隐私拦截了读取 Chrome 数据目录（不影响 Claude 切号与自动关 claude.ai 标签页）。")
-    : (profList.length ? `检测到相关 Profile：${profList.join("、")}` : "所有 Chrome Profile 均无 Claude Cookie 或插件数据。");
+  const chromeLineEl = document.getElementById("chromeProfilesLine");
+  const syncChromeOn = !!(st.settings && st.settings.syncChromeExt);
+  if (ce.permissionDenied) {
+    chromeLineEl.style.color = syncChromeOn ? "var(--red)" : "";
+    chromeLineEl.style.fontWeight = syncChromeOn ? "600" : "";
+    chromeLineEl.textContent = syncChromeOn
+      ? "⛔ 已开启 Chrome 隔离但缺少完全磁盘访问权限（切号将被安全拦截以防串号）！请点下方按钮移除旧条目并重新勾选后重启管家。"
+      : (ce.warning || "macOS 系统隐私拦截了读取 Chrome 数据目录（当前未开启 Chrome 插件隔离，不影响 Claude 切号）。");
+  } else {
+    chromeLineEl.style.color = "";
+    chromeLineEl.style.fontWeight = "";
+    chromeLineEl.textContent = profList.length
+      ? `检测到相关 Profile：${profList.join("、")}`
+      : "所有 Chrome Profile 均无 Claude Cookie 或插件数据。";
+  }
   const fdaWrap = document.getElementById("chromeFdaBtnWrap");
   if (fdaWrap) fdaWrap.classList.toggle("hidden", !ce.permissionDenied);
-  document.getElementById("chkSyncChromeExt").checked = !!(st.settings && st.settings.syncChromeExt);
+  const realignWrap = document.getElementById("chromeRealignBtnWrap");
+  if (realignWrap) realignWrap.classList.toggle("hidden", !st.initialized || !!ce.permissionDenied);
+  document.getElementById("chkSyncChromeExt").checked = syncChromeOn;
   const chkSess = document.getElementById("chkSyncSessionsOnSwitch");
   if (chkSess) chkSess.checked = !!(st.settings && st.settings.syncSessionsOnSwitch);
 
@@ -1169,10 +1189,14 @@ async function startSwitch(targetSlot, force = false) {
       </div>
     `);
   } catch (e) {
+    const isFdaErr = String(e.message || "").includes("完全磁盘访问权限");
     showModal(`
-      <h2>❌ 切换失败（门禁已保持安全状态）</h2>
+      <h2>❌ 切换已中止（门禁与账号保持安全状态）</h2>
       <p style="color:var(--red);margin:10px 0;">${escapeHtml(e.message)}</p>
-      <div class="btn-row" style="justify-content:flex-end;"><button onclick="closeModal()">关闭</button></div>
+      <div class="btn-row" style="justify-content:flex-end;">
+        ${isFdaErr ? `<button onclick="openFullDiskAccessSettings()">🔓 打开完全磁盘访问权限</button>` : ""}
+        <button onclick="closeModal()">关闭</button>
+      </div>
     `);
   }
 }
@@ -1234,6 +1258,51 @@ async function toggleSyncSessionsOnSwitch(val) {
 function openFullDiskAccessSettings() {
   nativeAction("openFullDiskAccess");
   toast("请在「完全磁盘访问权限」移除旧条目后点击 + 添加「宿主机 Claude 账号管家」，并点退出并重新打开");
+}
+
+function openChromeRealignModal() {
+  if (!STATE || !STATE.initialized) return;
+  const activeId = STATE.activeSlot;
+  const activeName = (STATE.slots[activeId] && STATE.slots[activeId].name) || activeId;
+  const otherSlots = getSlotOrder(STATE).filter(sid => sid !== activeId);
+  const opts = [
+    ...otherSlots.map(sid => `<option value="${escapeHtml(sid)}">归位保存到【${escapeHtml(STATE.slots[sid].name)}】</option>`),
+    `<option value="">不保存（直接清空原 Chrome Claude Cookie/插件）</option>`
+  ].join("");
+  showModal(`
+    <h2>🔁 对齐 Chrome Claude 插件与 Cookie</h2>
+    <p class="info-desc" style="margin-bottom:10px;">
+      适用于此前未开 Chrome 隔离或权限失效时切号后，Chrome 里仍留着旧账号登录态的场景。<br>
+      请先按 <strong>Cmd + Q 完全退出 Google Chrome</strong>，再执行对齐（不会影响 Chrome 其他网站的登录态与书签）。
+    </p>
+    <div class="field">
+      <label>当前 Chrome 里留着的 Claude 插件/Cookie 属于哪个槽位？</label>
+      <select id="realignSaveTo">${opts}</select>
+    </div>
+    <div class="field">
+      <label>对齐后恢复到 Chrome 的目标槽位（当前活跃槽位）</label>
+      <input value="${escapeHtml(activeName)}" disabled>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:12px;">
+      <button onclick="closeModal()">取消</button>
+      <button class="btn-primary" onclick="submitChromeRealign()">确认对齐 Chrome</button>
+    </div>
+  `);
+}
+
+async function submitChromeRealign() {
+  const saveCurrentToSlot = document.getElementById("realignSaveTo").value;
+  try {
+    const res = await api("/api/chrome/realign", "POST", {
+      saveCurrentToSlot,
+      restoreFromSlot: STATE.activeSlot,
+    });
+    render(res.state);
+    closeModal();
+    toast("✅ " + (res.msg || "Chrome 槽位数据已对齐"));
+  } catch (e) {
+    toast("对齐失败：" + e.message);
+  }
 }
 
 function openAddSlotModal() {

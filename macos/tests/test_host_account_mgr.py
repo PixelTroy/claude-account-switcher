@@ -459,7 +459,67 @@ def test_4_fail_closed_and_rollback():
         assert len(notified) == 2 and "✅" in notified[1][0] and "198.51.100.20" in notified[1][1], f"Missing recovery alert: {notified}"
     finally:
         srv.notify_macos = orig_notify
-    print("✅ Test 4 passed: Busy guard, stubborn-process fail-closed, mid-swap rollback, IP/CN/IPv6 drift blocking, selector-drift notification, timeout auto-recovery")
+
+    # 4i. Fail-Closed: syncChromeExt=True + missing Full Disk Access MUST abort switch before touching vault/Clash!
+    orig_can_access = srv._can_access_chrome_dir
+    srv._can_access_chrome_dir = lambda: False
+    try:
+        before_slot = srv.read_json_safe(srv.VAULT_META)["activeSlot"]
+        before_sel = srv.MOCK_CLASH_STATE["selector"]
+        try:
+            srv.api_switch_slot({"targetSlot": "slot1", "force": True, "syncChromeExt": True})
+            assert False, "Expected RuntimeError when FDA missing and syncChromeExt=True"
+        except RuntimeError as exc:
+            assert "完全磁盘访问权限" in str(exc), str(exc)
+        assert srv.read_json_safe(srv.VAULT_META)["activeSlot"] == before_slot
+        assert srv.MOCK_CLASH_STATE["selector"] == before_sel
+    finally:
+        srv._can_access_chrome_dir = orig_can_access
+
+    # 4j. Fail-Closed: syncChromeExt=True + Chrome refuses to quit MUST abort switch before touching vault/Clash!
+    os.environ["CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING"] = "1"
+    orig_quit_chrome = srv.quit_chrome_cleanly
+    srv.quit_chrome_cleanly = lambda: False
+    try:
+        before_slot = srv.read_json_safe(srv.VAULT_META)["activeSlot"]
+        try:
+            srv.api_switch_slot({"targetSlot": "slot1", "force": True, "syncChromeExt": True})
+            assert False, "Expected RuntimeError when Chrome still running"
+        except RuntimeError as exc:
+            assert "Chrome 未能自动退出" in str(exc), str(exc)
+        assert srv.read_json_safe(srv.VAULT_META)["activeSlot"] == before_slot
+    finally:
+        srv.quit_chrome_cleanly = orig_quit_chrome
+        os.environ.pop("CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING", None)
+
+    # 4k. api_realign_chrome_slot: blocks while Chrome running; when Chrome exited, archives current Chrome into slot1 & restores slot2!
+    os.environ["CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING"] = "1"
+    try:
+        try:
+            srv.api_realign_chrome_slot({"saveCurrentToSlot": "slot1", "restoreFromSlot": "slot2"})
+            assert False, "Expected RuntimeError while Chrome running"
+        except RuntimeError as exc:
+            assert "Chrome 仍在运行" in str(exc), str(exc)
+    finally:
+        os.environ.pop("CLAUDE_HOST_MGR_MOCK_CHROME_RUNNING", None)
+
+    # Plant stale slot1-like cookie in Chrome while activeSlot is slot2, then realign
+    prof_def = srv.LIB / "Application Support/Google/Chrome/Default"
+    con = sqlite3.connect(str(prof_def / "Cookies"))
+    with con:
+        con.execute("INSERT OR REPLACE INTO cookies (host_key, name, encrypted_value) VALUES ('.claude.ai', 'sessionKey', ?)", (b"STALE_CHROME_S1",))
+        con.execute("INSERT OR REPLACE INTO cookies (host_key, name, encrypted_value) VALUES ('.github.com', 'gh_keep', ?)", (b"GH_STAY",))
+    con.close()
+    res_align = srv.api_realign_chrome_slot({"saveCurrentToSlot": "slot1", "restoreFromSlot": "slot2"})
+    assert res_align["ok"] is True and res_align["savedTo"] == "slot1" and res_align["restoredFrom"] == "slot2"
+    saved_s1_ck = srv.read_json_safe(srv.VAULT_ROOT / "slots/slot1/chrome_ext/Default/cookies.json")
+    assert saved_s1_ck and any(bytes.fromhex(r[2]["__b64__"]) == b"STALE_CHROME_S1" for r in saved_s1_ck["rows"]), saved_s1_ck
+    con = sqlite3.connect(str(prof_def / "Cookies"))
+    cur_rows = con.execute("SELECT host_key, name, encrypted_value FROM cookies").fetchall()
+    con.close()
+    assert any(h == ".github.com" and v == b"GH_STAY" for h, _, v in cur_rows), f"Non-Claude cookie lost: {cur_rows}"
+    assert not any(h == ".claude.ai" and v == b"STALE_CHROME_S1" for h, _, v in cur_rows), f"Stale Claude cookie remained: {cur_rows}"
+    print("✅ Test 4 passed: Busy guard, stubborn-process fail-closed, mid-swap rollback, IP/CN/IPv6 drift blocking, selector-drift notification, Chrome FDA/quit fail-closed & realign, timeout auto-recovery")
 
 
 def test_5_quota_parser_and_edge_cases():

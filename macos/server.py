@@ -68,6 +68,12 @@ SHARED_CLI_PROJECTS = VAULT_ROOT / "shared-cli-projects.json"
 SHARED_DESKTOP_CFG = VAULT_ROOT / "shared-desktop-config.json"
 LEGACY_SESSIONS_DIR = VAULT_ROOT / "legacy-sessions"
 UI_QUOTA_CACHE_FILE = VAULT_ROOT / "ui-quota-cache.json"
+AUDIT_LOG_DIR = (VAULT_ROOT / "logs") if IS_MOCK else (LIB / "Logs/ClaudeHostAccountManager")
+AUDIT_LOG_FILE = AUDIT_LOG_DIR / "server.log"
+AUDIT_LOG_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB per file
+AUDIT_LOG_BACKUPS = 3
+_AUDIT_LOG_LOCK = threading.Lock()
+PROBE_TIMEOUT_RETRY_DELAYS = (2.5, 2.5)
 
 CLASH_PARTY_CFG = Path.home() / "Library/Application Support/mihomo-party/config.yaml"
 LULU_PREFS_PLIST = Path("/Library/Objective-See/LuLu/preferences.plist")
@@ -264,6 +270,30 @@ def read_json_safe(path: Path, default=None):
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return default
+
+
+def audit_log(event: str, detail: str = ""):
+    """Append a structured timestamped line to rotating server.log (never raises or logs secrets)."""
+    try:
+        ts = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        clean_detail = " ".join(str(detail or "").splitlines()).strip()
+        line = f"[{ts}] {event}" + (f" {clean_detail}" if clean_detail else "") + "\n"
+        with _AUDIT_LOG_LOCK:
+            AUDIT_LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if AUDIT_LOG_FILE.is_file() and AUDIT_LOG_FILE.stat().st_size >= AUDIT_LOG_MAX_BYTES:
+                for idx in range(AUDIT_LOG_BACKUPS, 0, -1):
+                    src = AUDIT_LOG_FILE if idx == 1 else AUDIT_LOG_DIR / f"server.log.{idx - 1}"
+                    dst = AUDIT_LOG_DIR / f"server.log.{idx}"
+                    if src.is_file():
+                        os.replace(str(src), str(dst))
+            with AUDIT_LOG_FILE.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+            try:
+                os.chmod(AUDIT_LOG_FILE, 0o600)
+            except OSError:
+                pass
+    except Exception:
+        pass
 
 
 def notify_macos(title: str, message: str, *, sound: str = ""):
@@ -712,6 +742,11 @@ def evaluate_host_gate(
             if not was_blocked or (block_type == "mismatch" and reason_changed):
                 blocked_events += 1
                 notify_macos("⛔ 宿主机 Claude 门禁已自动拦截", f"{mismatch}，已阻断全部宿主机 Anthropic 请求！")
+                audit_log(
+                    "GATE_BLOCK",
+                    f"type={block_type} slot={slot_name} liveIP={live_ip or 'none'} boundIP={bound_ip} "
+                    f"chain={clash_info.get('hostChain', '')} events={blocked_events} reason={mismatch}",
+                )
             save_guard_persisted(manual_lock, blocked_events, block_type, mismatch)
         return "BLOCKED", mismatch
 
@@ -724,8 +759,10 @@ def evaluate_host_gate(
         save_guard_persisted(False, blocked_events, "", "")
         if was_timeout_lock:
             notify_macos("✅ 宿主机 Claude 门禁已自动恢复", f"7896 出口探针已恢复为 {live_ip}，已自动放行 Anthropic 通道")
+            audit_log("GATE_AUTO_UNLOCK", f"from=timeout ip={live_ip} chain={clash_info.get('hostChain', '')}")
         elif was_mismatch_lock:
             notify_macos("✅ 宿主机 Claude 门禁已自动恢复", f"已切回绑定出口 {live_ip}，已自动放行 Anthropic 通道")
+            audit_log("GATE_AUTO_UNLOCK", f"from=mismatch ip={live_ip} chain={clash_info.get('hostChain', '')}")
         return "ALLOW", ""
     if clash_info["gateState"] == "BLOCKED":
         return "BLOCKED", persisted["lastBlockReason"] or "宿主机门禁处于拦截状态（点右上角 🔓 放行）"
@@ -2985,6 +3022,7 @@ def api_switch_slot(body: dict) -> dict:
         # Step 2: Chrome leak guard — Fail-Closed if syncChromeExt is enabled without FDA or Chrome refuses to quit!
         chrome_was_reopened = False
         if sync_chrome_ext and not _can_access_chrome_dir():
+            audit_log("SWITCH_ABORT", f"from={cur_slot} to={target_slot} reason=missing_chrome_fda")
             raise RuntimeError(
                 "已开启「隔离 Chrome 插件/Cookie」，但 macOS 拦截了读取 Chrome 数据目录（完全磁盘访问权限未就绪，重打包后需移除旧条目并重新勾选）。"
                 "为防旧号 Chrome 插件与 Cookie 在新出口 IP 串号，已中止本次切号！请先完成授权并重启管家，或明确关闭「隔离 Chrome 插件」开关后再切换。"
@@ -3000,10 +3038,12 @@ def api_switch_slot(body: dict) -> dict:
                 }
             chrome_was_reopened = quit_chrome_cleanly()
             if is_chrome_running():
+                audit_log("SWITCH_ABORT", f"from={cur_slot} to={target_slot} reason=chrome_quit_failed")
                 raise RuntimeError(
                     "Chrome 未能自动退出（请检查系统设置 → 隐私与安全性 → 自动化中是否允许管家控制 Google Chrome，或先手动 Cmd+Q 退出 Chrome 再重试）。"
                     "为防带锁损坏 Cookies 或旧号插件后台串线，已中止本次切号！"
                 )
+        audit_log("SWITCH_START", f"from={cur_slot} to={target_slot} syncChrome={sync_chrome_ext} force={force}")
         steps.append({
             "step": "Chrome 防漏处理",
             "ok": True,
@@ -3158,6 +3198,11 @@ def api_switch_slot(body: dict) -> dict:
         )
         if not ip_ok:
             set_host_gate_reject(sock)
+            audit_log(
+                "SWITCH_BLOCKED",
+                f"from={cur_slot} to={target_slot} liveIP={probe.get('ip') or 'none'} "
+                f"loc={probe.get('loc')} v6Blocked={probe.get('ipv6Blocked')} boundIP={bound_ip}",
+            )
             steps.append({
                 "step": "7896 真实出口 IP 核验（已拦截！）",
                 "ok": False,
@@ -3180,12 +3225,18 @@ def api_switch_slot(body: dict) -> dict:
         # Step 8: Unlock '宿主机 Claude 门禁' -> 'Claude-Chrome 保护出口' & Launch Claude Desktop
         un_ok, un_err = set_host_gate_allow(sock)
         if not un_ok:
+            audit_log("SWITCH_BLOCKED", f"from={cur_slot} to={target_slot} reason=unlock_failed err={un_err}")
             steps.append({"step": "解除宿主机门禁拦截", "ok": False, "detail": un_err})
             return {"ok": False, "blocked": True, "isFreshSlot": is_fresh, "steps": steps, "state": build_full_state(force_probe=False)}
 
         launch_claude_desktop()
         if chrome_was_reopened and not IS_MOCK:
             subprocess.run(["/usr/bin/open", "-b", "com.google.Chrome"], check=False)
+        audit_log(
+            "SWITCH_OK",
+            f"from={cur_slot}({src_cfg['name']}) to={target_slot}({dst_cfg['name']}) "
+            f"ip={probe['ip']} loc={probe.get('loc')} syncChrome={sync_chrome_ext} fresh={is_fresh}",
+        )
         steps.append({"step": "安全放行并打开宿主机 Claude Desktop", "ok": True, "detail": f"已切换至【{dst_cfg['name']}】并解除门禁拦截"})
         return {"ok": True, "blocked": False, "isFreshSlot": is_fresh, "steps": steps, "state": build_full_state(force_probe=False)}
 
@@ -3260,6 +3311,7 @@ def api_realign_chrome_slot(body: dict) -> dict:
             restore_chrome_claude_ext_state(restore_dir, is_fresh_slot=(not has_saved_ext))
 
         _AUX_CACHE["chrome"] = (0.0, None)
+        audit_log("CHROME_REALIGN", f"savedTo={save_to or 'none'} restoredFrom={restore_from} restoredExisting={has_saved_ext}")
         save_label = slots[save_to]["name"] if save_to else ""
         restore_label = slots[restore_from]["name"]
         if save_to:
@@ -3292,6 +3344,7 @@ def api_gate_lock() -> dict:
         if not clash_info.get("ok") or not clash_info.get("hasGate"):
             return {"ok": False, "msg": "Clash 未运行或未配置宿主机 Claude 门禁", "state": build_full_state(force_probe=False)}
         ok, closed, err = set_host_gate_reject(sock)
+        audit_log("GATE_MANUAL_LOCK", f"ok={ok} closed={closed} err={err}")
         msg = f"已开启宿主机 Anthropic 全量拦截（切断 {closed} 条旧连接，VM 不受影响）" if ok else f"熔断失败: {err}"
         return {"ok": ok, "msg": msg, "state": build_full_state(force_probe=False)}
 
@@ -3323,6 +3376,7 @@ def api_gate_unlock(auto_switch: bool = False) -> dict:
 
         guard = sync_guard_runtime(meta, force_probe=True, allow_auto_unlock=True)
         ok = (guard.get("gateState") == "ALLOW")
+        audit_log("GATE_MANUAL_UNLOCK", f"ok={ok} autoSwitch={auto_switch} ip={guard.get('liveIP')} reason={guard.get('blockReason')}")
         msg = f"7896 出口核验通过 ({guard.get('liveIP')})，已放行宿主机 Claude 门禁" if ok else f"核验未通过，继续拦截：{guard.get('blockReason')}"
         return {"ok": ok, "msg": msg, "state": build_full_state(force_probe=False)}
 
@@ -3343,6 +3397,7 @@ def _guard_monitor_step(last_chain: str, last_probe_ts: float, last_quota_ts: fl
 
         if selector_changed and meta and clash_info.get("hasGate"):
             # Fail-closed immediately when user/anything changes Claude-Chrome 保护出口 while we re-probe!
+            audit_log("SELECTOR_DRIFT", f"from='{last_chain}' to='{cur_chain}' preBlocked={pre_blocked}")
             active_id = meta.get("activeSlot")
             if (meta.get("slots") or {}).get(active_id, {}).get("boundIP"):
                 set_host_gate_reject(sock)
@@ -3351,10 +3406,23 @@ def _guard_monitor_step(last_chain: str, last_probe_ts: float, last_quota_ts: fl
         if need_probe:
             persisted = load_guard_persisted()
             probe = probe_host_claude_egress(force=True)
-            # Guard against a single transient upstream congestion blip: retry once after 1.5s before tripping REJECT!
-            if not probe.get("ip") and not selector_changed and not IS_MOCK:
-                time.sleep(1.5)
-                probe = probe_host_claude_egress(force=True)
+            # Pure-timeout debounce only: real wrong IP / CN / IPv6 leak or selector_changed still blocks with 0 delay!
+            if not probe.get("ip") and not selector_changed and not pre_blocked:
+                delays = (0.0, 0.0) if IS_MOCK else PROBE_TIMEOUT_RETRY_DELAYS
+                for attempt, delay in enumerate(delays, 1):
+                    audit_log(
+                        "PROBE_TIMEOUT_RETRY",
+                        f"attempt={attempt}/{len(delays)} wait={delay}s chain={cur_chain}",
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    probe = probe_host_claude_egress(force=True)
+                    if probe.get("ip"):
+                        audit_log(
+                            "PROBE_TIMEOUT_RECOVERED",
+                            f"attempt={attempt}/{len(delays)} ip={probe.get('ip')} loc={probe.get('loc')} chain={cur_chain}",
+                        )
+                        break
             sync_guard_runtime(
                 meta,
                 force_probe=False,
@@ -3664,6 +3732,11 @@ def main():
 
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     actual_port = srv.server_address[1]
+    meta_boot = read_json_safe(VAULT_META) or {}
+    audit_log(
+        "STARTUP",
+        f"port={actual_port} activeSlot={meta_boot.get('activeSlot') or 'uninitialized'} presets={len(NODE_PRESETS)}",
+    )
     if not IS_MOCK or os.environ.get("CLAUDE_HOST_MGR_MOCK_BG") == "1":
         t = threading.Thread(target=guard_monitor_loop, daemon=True)
         t.start()

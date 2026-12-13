@@ -519,7 +519,91 @@ def test_4_fail_closed_and_rollback():
     con.close()
     assert any(h == ".github.com" and v == b"GH_STAY" for h, _, v in cur_rows), f"Non-Claude cookie lost: {cur_rows}"
     assert not any(h == ".claude.ai" and v == b"STALE_CHROME_S1" for h, _, v in cur_rows), f"Stale Claude cookie remained: {cur_rows}"
-    print("✅ Test 4 passed: Busy guard, stubborn-process fail-closed, mid-swap rollback, IP/CN/IPv6 drift blocking, selector-drift notification, Chrome FDA/quit fail-closed & realign, timeout auto-recovery")
+
+    # 4l. Pure-timeout probe debounce (2 retries before tripping REJECT; real wrong IP still blocks with 0 retries) + rotating audit_log
+    notified_l = []
+    orig_notify_l = srv.notify_macos
+    orig_probe_l = srv.probe_host_claude_egress
+    srv.notify_macos = lambda title, msg, **kw: notified_l.append((title, msg))
+    try:
+        # Clean initial ALLOW state on slot2 (198.51.100.20)
+        srv.MOCK_CLASH_STATE["selector"] = "Fixed-Node-B"
+        srv.MOCK_CLASH_STATE["ip"] = "198.51.100.20"
+        srv.MOCK_CLASH_STATE["gate"] = "Claude-Chrome 保护出口"
+        lc0, _, lqt0 = srv._guard_monitor_step("", 0.0, time.time())
+        events_before = srv.load_guard_persisted()["blockedEvents"]
+
+        # Sub-case 1: Transient timeout on 1st probe, recovers on 2nd probe -> NO REJECT, NO alert, logged RETRY + RECOVERED
+        seq1 = iter([
+            {"ip": "", "loc": "", "colo": "", "ipv6Blocked": True, "ipv6": "", "ts": time.time()},
+            {"ip": "198.51.100.20", "loc": "US", "colo": "MOCK", "ipv6Blocked": True, "ipv6": "", "ts": time.time()},
+        ])
+        calls1 = [0]
+        def fake_probe_1(force=False):
+            if force:
+                calls1[0] += 1
+                res = next(seq1)
+                srv.LAST_EGRESS_PROBE.update(res)
+                return dict(res)
+            return dict(srv.LAST_EGRESS_PROBE)
+        srv.probe_host_claude_egress = fake_probe_1
+        srv._guard_monitor_step(lc0, time.time() - 60.0, lqt0)
+        assert calls1[0] == 2, f"Expected 2 probe calls (initial + 1 retry), got {calls1[0]}"
+        assert srv.MOCK_CLASH_STATE["gate"] == "Claude-Chrome 保护出口", "Transient blip should NOT trip REJECT"
+        assert len(notified_l) == 0, f"Transient blip should NOT fire notification: {notified_l}"
+        assert srv.load_guard_persisted()["blockedEvents"] == events_before
+
+        # Sub-case 2: Persistent timeout (all 3 probes fail: initial + 2 retries) -> trips REJECT + fires alert + logs GATE_BLOCK
+        calls2 = [0]
+        def fake_probe_2(force=False):
+            if force:
+                calls2[0] += 1
+                res = {"ip": "", "loc": "", "colo": "", "ipv6Blocked": True, "ipv6": "", "ts": time.time()}
+                srv.LAST_EGRESS_PROBE.update(res)
+                return dict(res)
+            return dict(srv.LAST_EGRESS_PROBE)
+        srv.probe_host_claude_egress = fake_probe_2
+        srv._guard_monitor_step(lc0, time.time() - 60.0, lqt0)
+        assert calls2[0] == 3, f"Expected 3 probe calls (initial + 2 retries), got {calls2[0]}"
+        assert srv.MOCK_CLASH_STATE["gate"] == "REJECT", "Persistent timeout MUST trip REJECT"
+        assert len(notified_l) == 1 and "⛔" in notified_l[0][0], f"Expected timeout block alert, got {notified_l}"
+        assert srv.load_guard_persisted()["blockedEvents"] == events_before + 1
+
+        # Sub-case 3: Real wrong IP (not timeout) -> 0 extra retries, immediate REJECT + alert!
+        srv.MOCK_CLASH_STATE["gate"] = "Claude-Chrome 保护出口"
+        srv.save_guard_persisted(False, events_before + 1, "", "")
+        calls3 = [0]
+        def fake_probe_3(force=False):
+            if force:
+                calls3[0] += 1
+                res = {"ip": "9.9.9.9", "loc": "US", "colo": "MOCK", "ipv6Blocked": True, "ipv6": "", "ts": time.time()}
+                srv.LAST_EGRESS_PROBE.update(res)
+                return dict(res)
+            return dict(srv.LAST_EGRESS_PROBE)
+        srv.probe_host_claude_egress = fake_probe_3
+        srv._guard_monitor_step(lc0, time.time() - 60.0, lqt0)
+        assert calls3[0] == 1, f"Real wrong IP must NOT wait for timeout retries, got {calls3[0]} calls"
+        assert srv.MOCK_CLASH_STATE["gate"] == "REJECT"
+        assert len(notified_l) == 2 and "9.9.9.9" in notified_l[1][1], notified_l
+
+        # Verify persistent audit log contents & rotation
+        log_txt = srv.AUDIT_LOG_FILE.read_text(encoding="utf-8")
+        for tok in ("PROBE_TIMEOUT_RETRY", "PROBE_TIMEOUT_RECOVERED", "GATE_BLOCK", "CHROME_REALIGN"):
+            assert tok in log_txt, f"Missing {tok} in audit log:\n{log_txt}"
+        orig_max_b = srv.AUDIT_LOG_MAX_BYTES
+        srv.AUDIT_LOG_MAX_BYTES = 120
+        try:
+            for i in range(6):
+                srv.audit_log("ROTATE_TEST", f"entry={i} payload={'x' * 50}")
+            assert (srv.AUDIT_LOG_DIR / "server.log.1").is_file(), "Expected rotated server.log.1"
+        finally:
+            srv.AUDIT_LOG_MAX_BYTES = orig_max_b
+    finally:
+        srv.notify_macos = orig_notify_l
+        srv.probe_host_claude_egress = orig_probe_l
+        srv.MOCK_CLASH_STATE["gate"] = "Claude-Chrome 保护出口"
+        srv.save_guard_persisted(False, srv.load_guard_persisted()["blockedEvents"], "", "")
+    print("✅ Test 4 passed: Busy guard, stubborn-process fail-closed, mid-swap rollback, IP/CN/IPv6 drift blocking, selector-drift notification, Chrome FDA/quit fail-closed & realign, timeout debounce & rotating audit log")
 
 
 def test_5_quota_parser_and_edge_cases():

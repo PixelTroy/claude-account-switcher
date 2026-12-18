@@ -42,6 +42,10 @@ internal sealed class BackendHost : IDisposable
         if (!string.IsNullOrWhiteSpace(envPy) && IsRealExecutable(envPy))
             return envPy;
 
+        var bundledPy = Path.Combine(AppContext.BaseDirectory, "python", "python.exe");
+        if (IsRealExecutable(bundledPy))
+            return bundledPy;
+
         var candidates = new List<string>();
         var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var pyRoot = Path.Combine(localApp, "Programs", "Python");

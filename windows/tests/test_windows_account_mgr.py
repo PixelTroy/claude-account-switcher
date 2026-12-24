@@ -718,7 +718,94 @@ def test_5_quota_parser_and_edge_cases():
         assert q2["fhPct"] == 41.0 and q2["fhResetsAt"] == now_sec + 7200 and q2["fhSource"] == "claude_ui"
     finally:
         srv.decode_indexeddb_resets = orig_idb
-    print("[PASS] Test 5: 0-network quota parser (Resets 4h/5d, Settings, Chinese units, 5h-limit override, expired IDB cap)")
+
+    # Regression: stale quotaSnapshot resets_at MUST NOT zero out fresher plan-usage-history.json samples!
+    orig_idb2 = srv.decode_indexeddb_resets
+    orig_hist2 = srv.decode_plan_usage_history
+    try:
+        srv.decode_indexeddb_resets = lambda d, force=False: {"fh": None, "sd": None}
+        # Case A: active slot with fresh 5h=5%, 7d=38% (30s ago) and stale 11d/7d-old quotaSnapshot resets
+        old_fh_rst = now_sec - 11 * 86400
+        old_sd_rst = now_sec - 7 * 86400 + 10800  # 7 days ago + 3h -> rolls to now + 3h
+        srv.decode_plan_usage_history = lambda d, org="": {
+            "org": "org-1111-1111-1111-111111111111",
+            "fhPct": 5,
+            "sdPct": 38,
+            "sampleAt": now_sec - 30,
+            "isStale": False,
+        }
+        stale_slot_cfg = {
+            "name": "ActiveSlot",
+            "initialized": True,
+            "accountUuid": "acct-1111-1111-1111-111111111111",
+            "quotaSnapshot": {
+                "fhPct": 0.0,
+                "fhResetsAt": old_fh_rst,
+                "fhObservedAt": old_fh_rst - 3600,
+                "fhSource": "indexeddb",
+                "sdPct": 94.0,
+                "sdResetsAt": old_sd_rst,
+                "sdObservedAt": old_fh_rst - 3600,
+                "sdSource": "indexeddb",
+                "updatedAt": old_fh_rst - 3500,
+            },
+            "manualQuota": {},
+        }
+        q_fresh = srv.collect_slot_quota("slot1", stale_slot_cfg, is_active=False)
+        assert q_fresh["fhPct"] == 5.0 and q_fresh["fhRefreshed"] is False and q_fresh["fhResetsAt"] is None, q_fresh
+        assert q_fresh["fhSource"] == "usage_history", q_fresh
+        assert q_fresh["sdPct"] == 38.0 and q_fresh["sdRefreshed"] is False and q_fresh["sdResetsAt"] == old_sd_rst + 7 * 86400, q_fresh
+        assert q_fresh["sdSource"] == "usage_history", q_fresh
+
+        # Case B: inactive slot whose usage_history sample is 8d old (before last weekly reset 3d ago) -> MUST zero both 5h and 7d
+        srv.decode_plan_usage_history = lambda d, org="": {
+            "org": "org-1111-1111-1111-111111111111",
+            "fhPct": 25,
+            "sdPct": 71,
+            "sampleAt": now_sec - 8 * 86400,
+            "isStale": True,
+        }
+        inactive_sd_rst = now_sec - 3 * 86400
+        inactive_slot_cfg = {
+            "name": "IdleSlot",
+            "initialized": True,
+            "accountUuid": "acct-1111-1111-1111-111111111111",
+            "quotaSnapshot": {
+                "fhPct": 25.0,
+                "fhResetsAt": now_sec - 10 * 86400,
+                "fhObservedAt": now_sec - 8 * 86400,
+                "fhSource": "indexeddb",
+                "sdPct": 71.0,
+                "sdResetsAt": inactive_sd_rst,
+                "sdObservedAt": now_sec - 8 * 86400,
+                "sdSource": "indexeddb",
+                "updatedAt": now_sec - 8 * 86400,
+            },
+            "manualQuota": {},
+        }
+        q_idle = srv.collect_slot_quota("slot1", inactive_slot_cfg, is_active=False)
+        assert q_idle["fhPct"] == 0.0 and q_idle["fhRefreshed"] is True, q_idle
+        assert q_idle["sdPct"] == 0.0 and q_idle["sdRefreshed"] is True and q_idle["sdResetsAt"] == inactive_sd_rst + 7 * 86400, q_idle
+
+        # Case C: manual calibration predating current weekly cycle (pre-rolled sdResetsAt) -> MUST zero 7d
+        srv.decode_plan_usage_history = lambda d, org="": {}
+        manual_old_cfg = {
+            "name": "ManualOldSlot",
+            "initialized": True,
+            "accountUuid": "acct-1111-1111-1111-111111111111",
+            "quotaSnapshot": {},
+            "manualQuota": {
+                "sdPct": 60,
+                "sdResetsAt": now_sec - 3 * 86400,
+                "updatedAt": now_sec - 10 * 86400,
+            },
+        }
+        q_man_old = srv.collect_slot_quota("slot1", manual_old_cfg, is_active=False)
+        assert q_man_old["sdPct"] == 0.0 and q_man_old["sdRefreshed"] is True, q_man_old
+    finally:
+        srv.decode_indexeddb_resets = orig_idb2
+        srv.decode_plan_usage_history = orig_hist2
+    print("[PASS] Test 5: 0-network quota parser (Resets 4h/5d, Settings, Chinese units, 5h-limit override, expired IDB cap, fresh usage_history preservation)")
 
 
 def test_6_http_server_csrf_and_add_slot():

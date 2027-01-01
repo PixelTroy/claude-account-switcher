@@ -1633,10 +1633,15 @@ def collect_slot_quota(slot_id: str, slot_cfg: dict, is_active: bool) -> dict:
             if manual.get(pct_key) is not None:
                 candidates_pct.append((manual_ts, 5, float(manual[pct_key]), "manual"))
 
+        saved_ts = int(saved.get(f"{b}ObservedAt") or saved.get("updatedAt") or 0)
         if saved.get(rst_key) and not candidates_rst:
-            candidates_rst.append((int(saved.get("updatedAt") or 0), 0, int(saved[rst_key]), saved.get(f"{b}Source") or "snapshot"))
+            saved_rst_ts = int(saved.get("updatedAt") or 0)
+            saved_rst = int(saved[rst_key])
+            if saved_rst <= now:
+                saved_rst_ts = min(saved_rst_ts, saved_rst)
+            candidates_rst.append((saved_rst_ts, 0, saved_rst, saved.get(f"{b}Source") or "snapshot"))
         if saved.get(pct_key) is not None and not candidates_pct:
-            candidates_pct.append((int(saved.get("updatedAt") or 0), 0, float(saved[pct_key]), saved.get(f"{b}Source") or "snapshot"))
+            candidates_pct.append((saved_ts, 0, float(saved[pct_key]), saved.get(f"{b}Source") or "snapshot"))
 
         resets_at, rst_src, rst_ts = None, "none", 0
         if candidates_rst:
@@ -1647,12 +1652,14 @@ def collect_slot_quota(slot_id: str, slot_cfg: dict, is_active: bool) -> dict:
             pct_ts, _, pct, pct_src = max(candidates_pct, key=lambda x: (x[0], x[1]))
 
         src = rst_src if rst_src != "none" else pct_src
-        if pct_src in ("claude_ui", "indexeddb", "manual") and pct_ts >= rst_ts:
+        if pct_src != "none" and pct_ts > rst_ts:
             src = pct_src
-        return pct, resets_at, src, max(pct_ts, rst_ts)
+        elif pct_src in ("claude_ui", "indexeddb", "manual") and pct_ts >= rst_ts:
+            src = pct_src
+        return pct, pct_ts, pct_src, resets_at, rst_ts, rst_src, src, max(pct_ts, rst_ts)
 
-    fh_pct, fh_resets, fh_source, fh_ts = resolve_bucket("fh", "fhPct", "fhResetsAt", roll_days=0)
-    sd_pct, sd_resets, sd_source, sd_ts = resolve_bucket("sd", "sdPct", "sdResetsAt", roll_days=7)
+    fh_pct, fh_pct_ts, fh_pct_src, fh_resets, fh_rst_ts, fh_rst_src, fh_source, fh_ts = resolve_bucket("fh", "fhPct", "fhResetsAt", roll_days=0)
+    sd_pct, sd_pct_ts, sd_pct_src, sd_resets, sd_rst_ts, sd_rst_src, sd_source, sd_ts = resolve_bucket("sd", "sdPct", "sdResetsAt", roll_days=7)
 
     if fh_resets and now < fh_resets:
         err_txt = (err_info.get("errorText") or "").lower()
@@ -1663,23 +1670,60 @@ def collect_slot_quota(slot_id: str, slot_cfg: dict, is_active: bool) -> dict:
 
     fh_refreshed = False
     if fh_resets and now >= fh_resets:
+        orig_fh_resets = fh_resets
+        fh_newer_than_reset = (
+            fh_pct is not None
+            and fh_pct_ts > fh_resets
+            and fh_pct_ts > fh_rst_ts
+        )
+        if fh_newer_than_reset and fh_pct > 0 and (now - fh_pct_ts) < 18000:
+            # Fresh active 5h usage sampled after an old expired reset timestamp:
+            # keep live percentage and drop the stale historical fhResetsAt.
+            fh_resets = None
+            fh_source = fh_pct_src
+        else:
+            fh_refreshed = True
+            fh_pct = 0.0
+            if fh_newer_than_reset and (now - orig_fh_resets) >= 1800:
+                fh_resets = None
+                fh_source = fh_pct_src
+            ev_key = f"5h:{slot_id}:{orig_fh_resets}"
+            if slot_cfg.get("initialized") and ev_key not in NOTIFIED_EVENTS and (now - orig_fh_resets) < 1800:
+                NOTIFIED_EVENTS.add(ev_key)
+                notify_macos("宿主机 Claude 额度已刷新", f"【{slot_cfg.get('name') or slot_id}】的 5 小时额度已刷新归零！")
+    elif not fh_resets and fh_pct is not None and fh_pct > 0 and fh_pct_ts and (now - fh_pct_ts) >= 18000:
+        # No known future 5h reset, and the last non-zero 5h sample is >= 5h old:
+        # a 5-hour window cannot remain active for >= 5h without newer samples.
         fh_refreshed = True
         fh_pct = 0.0
-        ev_key = f"5h:{slot_id}:{fh_resets}"
-        if slot_cfg.get("initialized") and ev_key not in NOTIFIED_EVENTS and (now - fh_resets) < 1800:
-            NOTIFIED_EVENTS.add(ev_key)
-            notify_macos("宿主机 Claude 额度已刷新", f"【{slot_cfg.get('name') or slot_id}】的 5 小时额度已刷新归零！")
 
     sd_refreshed = False
     if sd_resets and now >= sd_resets:
-        sd_refreshed = True
-        ev_key = f"7d:{slot_id}:{sd_resets}"
-        if slot_cfg.get("initialized") and ev_key not in NOTIFIED_EVENTS and (now - sd_resets) < 3600:
-            NOTIFIED_EVENTS.add(ev_key)
-            notify_macos("宿主机 Claude 一周额度已刷新", f"【{slot_cfg.get('name') or slot_id}】的 7 天周额度已刷新！")
+        last_sd_reset = sd_resets
         while sd_resets <= now:
+            last_sd_reset = sd_resets
             sd_resets += 7 * 86400
-        sd_pct = 0.0
+        sd_in_current_cycle = (
+            sd_pct is not None
+            and sd_pct_ts > last_sd_reset
+            and (sd_pct_ts > sd_rst_ts or sd_pct_src != sd_rst_src)
+        )
+        if sd_in_current_cycle:
+            sd_refreshed = False
+            if sd_pct_ts > sd_rst_ts:
+                sd_source = sd_pct_src
+        else:
+            sd_refreshed = True
+            ev_key = f"7d:{slot_id}:{last_sd_reset}"
+            if slot_cfg.get("initialized") and ev_key not in NOTIFIED_EVENTS and (now - last_sd_reset) < 3600:
+                NOTIFIED_EVENTS.add(ev_key)
+                notify_macos("宿主机 Claude 一周额度已刷新", f"【{slot_cfg.get('name') or slot_id}】的 7 天周额度已刷新！")
+            sd_pct = 0.0
+    elif sd_resets and now < sd_resets and sd_pct is not None and sd_pct_ts:
+        cycle_start = sd_resets - 7 * 86400
+        if sd_pct_ts < cycle_start:
+            sd_refreshed = True
+            sd_pct = 0.0
 
     return {
         "orgUuid": org_uuid,
